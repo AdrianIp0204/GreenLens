@@ -1,109 +1,154 @@
-// Render the production workspace with synthetic read-only service replies.
-// These checks cover presentation and non-mutation, not native acceptance.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {JSDOM} from 'jsdom';
 import {transformWithOxc} from 'vite';
-import {renderToStaticMarkup} from 'react-dom/server';
+import {inspectionCore} from './inspection-ipc.mjs';
 
-const states=[];let cursor=0,pair,doc,initialProject,mutations=0;
-const host={
-  useState(initial){const i=cursor++;if(!(i in states))states[i]=typeof initial==='function'?initial():initial;return[states[i],v=>{states[i]=typeof v==='function'?v(states[i]):v;}];},
-  useRef(initial){const i=cursor++;return states[i]??(states[i]={current:initial});},
-  useCallback(fn){cursor++;return fn;},
-  useEffect(){},
-  invoke(){throw new Error('No native command expected');},
-  useEnergyRead(command,args){
-    if(command==='energy_default_runs')return{value:{A:'retained-A',B:'retained-B'},loading:false,error:null};
-    if(command==='energy_compare'&&args)return pair;
-    return{value:null,loading:false,error:null};
-  },
-  Assessment:()=>null,Cell:()=>null,ThermalEditor:()=>null,GeometryAuthoring:()=>null,NewEnergyProject:()=>null,EvidenceSettings:()=>null,ThermalView:()=>null,EnergyInvestigation:()=>null,ThermalDifferences:()=>null,EnergyPreflight:()=>null,ReportWorkbench:()=>null,ThermalInspectorResizer:()=>null,EnergySensitivity:()=>null,EnergyCommandBar:()=>null,RunHistory:()=>null,EnergyDependencySettings:()=>null,
-  DesignProposal:()=>{throw Error("Proposal panel is outside this read-only comparison test");},DesignReports:()=>{throw Error("Report panel is outside this read-only comparison test");},DesignCopy:()=>null,useEnergyDependencyPaths:()=>({paths:{engineDir:'',typstDir:''},warning:'',setPath(){},reset(){}}),
-  ScopeRevisions:()=>null,ReferenceWorkbench:()=>null,ProjectCapacity:()=>null,useReferenceModel:()=>({overlay:null,context:null,assessment:null,error:''}),
-  readable:s=>s.charAt(0).toUpperCase()+s.slice(1).replaceAll('_',' '),
-};
-globalThis.__energyComparisonHost=host;
-const sourceUrl=new URL('../src/energy/EnergyWorkspace.tsx',import.meta.url);
-const {code}=await transformWithOxc(fs.readFileSync(sourceUrl,'utf8'),sourceUrl.pathname,{jsx:{runtime:'automatic'}});
-const inspectorUrl=new URL('../src/energy/thermal-inspector-target.ts',import.meta.url);
-const inspector=await transformWithOxc(fs.readFileSync(inspectorUrl,'utf8'),inspectorUrl.pathname);
-const inspectorModule=`data:text/javascript;base64,${Buffer.from(inspector.code).toString('base64')}`;
-const referenceDraftUrl=new URL('../src/reference/reference-drafts.ts',import.meta.url);
-const referenceDraft=await transformWithOxc(fs.readFileSync(referenceDraftUrl,'utf8'),referenceDraftUrl.pathname);
-const referenceDraftModule=`data:text/javascript;base64,${Buffer.from(referenceDraft.code).toString('base64')}`;
-// Load the actual shared display contract and its pure dependencies. Presentation
-// writes are local navigation, not project mutations or scientific transactions.
-async function displayModule(url){
-  const {code}=await transformWithOxc(fs.readFileSync(url,'utf8'),url.pathname);let linked=code;
-  for(const match of code.matchAll(/import\s+([^;]+?)\s+from\s+(['"])([^'"]+)\2;/g)){
-    const specifier=match[3],target=specifier.startsWith('.')?await displayModule(new URL(`${specifier}.ts`,url)):import.meta.resolve(specifier);
+// Mount the real Compare panel, hook, transport queue and IPC guards. The
+// service replies are synthetic. Non-Compare workspaces have their own suites.
+const dom=new JSDOM('<div id="root"></div>',{url:'https://greenlens.local/'});
+for(const name of ['window','document','HTMLElement','Event'])globalThis[name]=dom.window[name];
+globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+const React=await import('react'),{act}=React,{createRoot}=await import('react-dom/client');
+const stub='data:text/javascript,export default ()=>null';
+const unrelated=new Set(['ThermalEditor','GeometryAuthoring','DesignProposal','DesignReports','NewEnergyProject','EvidenceSettings','ThermalView','RunHistory','DesignCopy','EnergyDependencySettings','EnergySensitivity','EnergyCommandBar','ThermalDifferences','EnergyPreflight','ProjectCapacity','ReportWorkbench','ThermalInspectorResizer','ReferenceWorkbench','ScopeRevisions']);
+const cache=new Map();
+async function load(file){
+  if(cache.has(file))return cache.get(file);
+  const {code}=await transformWithOxc(fs.readFileSync(file,'utf8'),file,{jsx:{runtime:'automatic'}});
+  let linked=code.replace(/import\s+['"][^'"]+\.css['"];?/g,'');
+  for(const match of [...linked.matchAll(/import\s+([^;]+?)\s+from\s+(['"])([^'"]+)\2;/g)]){
+    const spec=match[3];let target;
+    if(spec==='@tauri-apps/api/core')target=inspectionCore('__compareIPC');
+    else if(unrelated.has(path.basename(spec)))target=stub;
+    else if(spec.endsWith('/useDocument'))target='data:text/javascript,export const errorText=e=>String(e)';
+    else if(spec.endsWith('/useReferenceModel'))target='data:text/javascript,export const useReferenceModel=()=>({overlay:null})';
+    else if(spec.startsWith('.')){
+      let resolved=path.resolve(path.dirname(file),spec);
+      if(!path.extname(resolved))resolved=['.ts','.tsx','.mjs'].map(ext=>resolved+ext).find(fs.existsSync);
+      target=resolved.endsWith('.mjs')?pathToFileURL(resolved).href:await load(resolved);
+    }else target=import.meta.resolve(spec);
     linked=linked.replace(match[0],`import ${match[1]} from ${JSON.stringify(target)};`);
   }
-  return `data:text/javascript;base64,${Buffer.from(linked).toString('base64')}`;
+  const url='data:text/javascript;base64,'+Buffer.from(linked).toString('base64');
+  cache.set(file,url);return url;
 }
-const presentationModule=await displayModule(new URL('../src/energy/thermal-presentation.ts',import.meta.url));
-const referenceSelectionModule=await displayModule(new URL('../src/reference/selection.ts',import.meta.url));
-const scopeReviewDraftModule=await displayModule(new URL('../src/reference/scope-review-drafts.ts',import.meta.url));
-const inspectionSource=new URL('../src/energy/EvidenceInspection.tsx',import.meta.url);
-const inspectionCode=await transformWithOxc(fs.readFileSync(inspectionSource,'utf8'),inspectionSource.pathname,{jsx:{runtime:'automatic'}});
-const inspectionModule='data:text/javascript;base64,'+Buffer.from(inspectionCode.code.replace(/from (['"])react\/jsx-runtime\1/g,`from ${JSON.stringify(import.meta.resolve('react/jsx-runtime'))}`)).toString('base64');
-const {ThermalPresentationStore}=await import(presentationModule);
-// This older read-only comparison projection test excludes unrelated panels.
-// Real editing, metadata, reference and viewport interactions have dedicated DOM suites.
-const mocked=new Set(['react','@tauri-apps/api/core','./useEnergyRead','./EnergyAssessment','./ThermalEditor','./GeometryAuthoring','./NewEnergyProject','./EvidenceSettings','./ThermalView','./EnergyInvestigation','./ThermalDifferences','./EnergyPreflight','./ProjectCapacity','./ReportWorkbench','./ThermalInspectorResizer','./EnergySensitivity','./EnergyCommandBar','./RunHistory','./EnergyDependencySettings','./energy-dependency-settings','./DesignCopy','./DesignProposal','./DesignReports','../reference/ScopeRevisions','../reference/ReferenceWorkbench','../reference/useReferenceModel']);
-const linked=code.replace(/import\s+(['"])\.\/energy\.css\1;/g,'').replace(/import\s+([^;]+?)\s+from\s+(['"])([^'"]+)\2;/g,(_,binding,_q,specifier)=>{
-  if(mocked.has(specifier)){
-    const parts=[],named=binding.match(/\{([^}]+)\}/)?.[1];
-    if(named)parts.push(`const {${named.replace(/\bas\b/g,':')}}=globalThis.__energyComparisonHost;`);
-    const defaultName=binding.split(',')[0].trim();
-    if(!defaultName.startsWith('{'))parts.push(`const ${defaultName}=globalThis.__energyComparisonHost.${defaultName};`);
-    return parts.join('\n');
+const energy=fileURLToPath(new URL('../src/energy/',import.meta.url));
+const {default:Workspace}=await import(await load(path.join(energy,'EnergyWorkspace.tsx')));
+const {ThermalPresentationStore}=await import(await load(path.join(energy,'thermal-presentation.ts')));
+const run=(id,alternative_id)=>({id,alternative_id,record_sha256:'seal-'+id});
+const makeCase=(id,project)=>({
+  run_id:id,record_sha256:'seal-'+id,assessment:{
+    scientific:{status:'unassessed',reason:'Checked '+id,method:{method_id:'fixture',engine_version:'fixture'},tested_scope:'Synthetic',evidence_ids:[]},
+    execution:'completed',evidence_integrity:'complete_retained_evidence_checked',current_physical_inputs:id.startsWith('b')&&project.energy.designs.B.model.zones[0].cooling_system.gross_rated_cop!==3?'changed':'current',
+    current_processed_results:'current',current_derived_results:'current'
   }
-  return `import ${binding} from ${JSON.stringify(specifier==='./EvidenceInspection'?inspectionModule:specifier==='./thermal-presentation'?presentationModule:specifier==='./thermal-inspector-target'?inspectorModule:specifier==='../reference/reference-drafts'?referenceDraftModule:specifier==='../reference/selection'?referenceSelectionModule:specifier==='../reference/scope-review-drafts'?scopeReviewDraftModule:specifier.startsWith('.')?new URL(specifier,sourceUrl).href:import.meta.resolve(specifier))};`;
 });
-const {default:EnergyWorkspace}=await import(`data:text/javascript;base64,${Buffer.from(linked).toString('base64')}`);
-const nodes=t=>!t||typeof t!=='object'?[]:Array.isArray(t)?t.flatMap(nodes):[t,...nodes(t.props?.children)];
-const draw=()=>{cursor=0;return EnergyWorkspace({doc});};
-function setup(differences){
-  states.length=0;mutations=0;
-  const design={model:{name:'Original synthetic zone',zones:[{id:'zone-1',name:'Zone 1',storey:0}]},study:null};
-  doc={documentId:1,alternative:'A',path:'synthetic-project',project:{energy:{designs:{A:design,B:structuredClone(design)},runs:[{id:'retained-A',alternative_id:'A'},{id:'retained-B',alternative_id:'B'}]}},referenceDrafts:{draft:null},history:{past:[],future:[]},busy:false,running:false,pending:false,energyLocked:false,job:null,commitEnergy(){mutations++;},setAlternative(){mutations++;},setEnergyLocked(){mutations++;}};
-  const presentationStore=new ThermalPresentationStore({getItem:()=>null,setItem(){}}),presentationKey='["synthetic-project","A"]';
-  doc.thermalPresentation={key:presentationKey,get value(){return presentationStore.get(presentationKey);},update(change){presentationStore.set(presentationKey,change(presentationStore.get(presentationKey)));},resetLayout(){throw Error('No reset-layout action expected');}};
-  initialProject=structuredClone(doc.project);
-  const savings={absolute:{state:'value',value:1,display:'1',unit:'kwh'},percent:{state:'value',value:2,display:'2',unit:'percent'}};
-  pair={value:{data:{comparison:{input_relation:{differences,service_warnings:[]},lighting_service_equivalence:'Missing service evidence'}},presentation:{facility_energy_savings:savings,facility_peak_savings:savings,end_uses:[]}},loading:false,error:null};
-  const tree=draw(),compare=nodes(tree).find(n=>n.type==='button'&&n.props.children==='Compare');
-  assert.ok(compare);compare.props.onClick();assert.equal(doc.thermalPresentation.value.workspace.panel,'compare');return draw();
+const savings={absolute:{state:'value',value:1,display:'1',unit:'kwh'},percent:{state:'value',value:2,display:'2',unit:'percent'}};
+const differences=Object.freeze(['COP differs','Fan differs','<script>not executable</script>','Repeated label','Repeated label']);
+function validPair({a,b,project},rows=differences){
+  return {data:{baseline:makeCase(a,project),proposed:makeCase(b,project),comparison:{input_relation:{differences:rows},lighting_service_equivalence:'Missing service evidence'}},
+    presentation:{facility_energy_savings:savings,facility_peak_savings:savings,end_uses:[]}};
 }
-const differencesSection=t=>nodes(t).find(n=>n.props?.['aria-label']==='Baseline/proposed design differences');
+const gate=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
+let root,doc,calls,cancels,compare,issued,original,originalBytes;
+const panel=alternative=>document.querySelector('[aria-label="'+alternative+' energy assessment"]');
+const pick=(alternative)=>document.querySelectorAll('select.energy-run-select')[alternative==='A'?0:1];
+const body=()=>document.body.textContent;
+const compareCalls=()=>calls.filter(([c])=>c==='energy_compare').map(([,args])=>[args.a,args.b]);
+const singleCalls=()=>calls.filter(([c])=>c==='energy_result').map(([,args])=>args.runId);
+async function draw(){await act(async()=>root.render(React.createElement(Workspace,{doc})));}
+function findButton(label){const element=[...document.querySelectorAll('button')].find(b=>b.textContent.toLowerCase()===label.toLowerCase());assert.ok(element,label);return element;}
+async function click(label){await act(async()=>findButton(label).click());}
+async function choose(alternative,id){
+  await act(async()=>{const el=pick(alternative);el.value=id;el.dispatchEvent(new Event('change',{bubbles:true}));});
+}
+async function setup(){
+  if(root)await act(()=>root.unmount());
+  root=createRoot(document.getElementById('root'));calls=[];cancels=[];issued=[];compare=validPair;
+  const design={model:{name:'Synthetic zone',zones:[{id:'zone-1',cooling_system:{gross_rated_cop:3}}]},study:null};
+  original={id:'fixture',energy:{designs:{A:design,B:structuredClone(design)},runs:[run('a-old','A'),run('b-old','B'),run('a-new','A'),run('b-new','B')]}};
+  originalBytes=JSON.stringify(original);
+  const storage=new ThermalPresentationStore({getItem:()=>null,setItem(){}});
+  const key='["synthetic-project","A"]';
+  doc={documentId:1,alternative:'A',path:'synthetic-project',project:original,history:{past:[],future:[]},referenceDrafts:{draft:null},
+    thermalPresentation:{key,get value(){return storage.get(key);},update(change){storage.set(key,change(storage.get(key)));root.render(React.createElement(Workspace,{doc}));}},
+    energyReport:(...args)=>issued.push(args),
+    traverse(){doc.project=original;doc.history.past=[];root.render(React.createElement(Workspace,{doc}));}};
+  globalThis.__inspectionProtocol=(command,args)=>{if(command==='cancel_evidence_inspection')cancels.push(args.ticket);};
+  globalThis.__compareIPC=(command,args)=>{
+    calls.push([command,args]);
+    if(command==='energy_default_runs')return args.project.energy.designs.B.model.zones[0].cooling_system.gross_rated_cop===3?{A:'a-new',B:'b-new'}:{A:'a-new'};
+    if(command==='energy_compare')return compare(args);
+    if(command==='energy_result')return {case:makeCase(args.runId,args.project)};
+    return null;
+  };
+  await draw();await click('compare');
+}
 
-test('Compare shows every Rust design difference in order as escaped text without editing inputs',()=>{
-  const differences=Object.freeze(['Cooling COP differs: A 3, B 4','Fan efficiency differs: A 0.5, B 0.6','<script>not executable</script>','Repeated retained label','Repeated retained label']);
-  const tree=setup(differences),section=differencesSection(tree);
-  assert.ok(section,'difference inventory is visible in the actual Compare tab');
-  assert.deepEqual(nodes(section).filter(n=>n.type==='li').map(n=>n.props.children),differences);
-  const html=renderToStaticMarkup(section);
-  assert.match(html,/Baseline\/proposed design differences/);
-  assert.match(html,/Retained baseline A and proposed B snapshots/);
-  assert.match(html,/&lt;script&gt;not executable&lt;\/script&gt;/);
-  assert.doesNotMatch(html,/<script>/);
-  draw();assert.deepEqual(doc.project,initialProject);assert.equal(mutations,0);
+test('valid pair assembles its panels with one inspection and no standalone results',async()=>{
+  await setup();
+  assert.deepEqual(compareCalls(),[['a-new','b-new']]);assert.deepEqual(singleCalls(),[]);
+  assert.match(panel('Baseline A').textContent,/Checked a-new/);assert.match(panel('Proposed B').textContent,/Checked b-new/);
+  await click('Generate assessment, inputs and performance reports…');await click('Export portable A/B ZIP…');
+  assert.deepEqual(issued.map(args=>[...args.slice(0,2),args.at(-1)]),[['a-new','b-new',false],['a-new','b-new',true]]);
+  assert.deepEqual(calls.filter(([c])=>c==='energy_navigate_pair').map(([,args])=>[args.a,args.b]),[['a-new','b-new']]);
+  const section=document.querySelector('[aria-label="Baseline/proposed design differences"]');
+  assert.deepEqual([...section.querySelectorAll('li')].map(el=>el.textContent),differences);
+  assert.equal(section.querySelector('script'),null);
+  assert.equal(JSON.stringify(doc.project),originalBytes);
 });
 
-test('Compare gives an explicit empty inventory without claiming identical service or qualification',()=>{
-  const section=differencesSection(setup([]));assert.ok(section);
-  assert.equal(nodes(section).filter(n=>n.type==='li').length,0);
-  const html=renderToStaticMarkup(section);
-  assert.match(html,/No design differences were reported for the selected baseline\/proposed snapshots/);
-  assert.doesNotMatch(html,/equivalent|qualified|identical inputs/i);
+test('reopening Compare after a B edit preserves A, exposes explicit B history and restores Automatic on undo',async()=>{
+  await setup();await click('model');
+  doc.project=structuredClone(original);doc.project.energy.designs.B.model.zones[0].cooling_system.gross_rated_cop=4;doc.history.past=[original];
+  await draw();await click('compare');
+  assert.equal(pick('B').value,'__automatic__');assert.match(body(),/No current B snapshot.*historical/i);
+  assert.match(panel('Baseline A').textContent,/Checked a-new/);assert.doesNotMatch(body(),/Facility energy savings|Checked b-new/);
+  assert.deepEqual(singleCalls(),['a-new']);assert.equal(compareCalls().length,1);
+  assert.doesNotMatch(body(),/Investigate retained results|Generate assessment, inputs and performance reports|Export portable A\/B ZIP/);
+  await choose('B','b-old');assert.match(panel('Proposed B').textContent,/Checked b-old/);assert.match(panel('Proposed B').textContent,/Physical inputschanged/);assert.match(body(),/Facility energy savings/);
+  await choose('B','__automatic__');await click('undo');
+  assert.equal(pick('B').value,'__automatic__');assert.deepEqual(compareCalls().at(-1),['a-new','b-new']);
+  assert.match(body(),/Facility energy savings/);assert.match(panel('Proposed B').textContent,/Checked b-new/);
 });
 
-test('a pending or rejected comparison does not leave a stale difference inventory visible',()=>{
-  assert.ok(differencesSection(setup(['Old retained difference'])));
-  for(const state of [{value:null,loading:true,error:null},{value:null,loading:false,error:'Selected evidence is invalid'}]){
-    pair=state;assert.equal(differencesSection(draw()),undefined);
-  }
-  assert.equal(mutations,0);
+test('explicit none and a missing explicit ID never substitute a snapshot',async()=>{
+  await setup();await choose('A','');assert.deepEqual(singleCalls(),['b-new']);assert.doesNotMatch(body(),/Facility energy savings/);
+  await choose('A','a-old');
+  doc.project=structuredClone(original);doc.project.energy.runs=doc.project.energy.runs.filter(r=>r.id!=='a-old');await draw();
+  assert.equal(pick('A').value,'a-old');assert.match(body(),/Unavailable retained snapshot a-old/);
+  assert.doesNotMatch(body(),/Facility energy savings/);assert.match(panel('Proposed B').textContent,/Checked b-new/);
+  assert.deepEqual(compareCalls(),[['a-new','b-new'],['a-old','b-new']]);
 });
+
+test('incompatible pair retains both verified assessments; an invalid seal never triggers fallback',async()=>{
+  await setup();
+  compare=args=>({incompatible:{baseline:makeCase(args.a,args.project),proposed:makeCase(args.b,args.project),reason:'Different weather inputs'}});
+  await choose('B','b-old');assert.match(body(),/Different weather inputs/);assert.doesNotMatch(body(),/Facility energy savings/);
+  assert.match(panel('Baseline A').textContent,/Checked a-new/);assert.match(panel('Proposed B').textContent,/Checked b-old/);
+  compare=args=>({incompatible:{baseline:makeCase(args.a,args.project),proposed:makeCase('b-old',args.project),reason:'Wrong immutable seal'}});
+  await choose('B','b-new');assert.match(body(),/does not bind/);assert.doesNotMatch(body(),/Checked b-old|Facility energy savings|Wrong immutable seal/);
+  compare=args=>{const unassessed=validPair(args);delete unassessed.data.proposed.assessment;return unassessed;};
+  await choose('B','b-old');assert.match(body(),/omits a selected run assessment/);
+  assert.doesNotMatch(body(),/Investigate retained results|Generate assessment, inputs and performance reports|Export portable A\/B ZIP|Facility energy savings/);
+  assert.deepEqual(singleCalls(),[]);
+});
+
+test('cancellation and late responses after switching B neither restore old savings nor retry',async()=>{
+  await setup();const cancelled=gate();compare=()=>cancelled.promise;
+  await choose('B','b-old');assert.doesNotMatch(body(),/Facility energy savings/);
+  const cancel=document.querySelector('[aria-label="Cancel inspection: Checking both retained snapshots"]');assert.ok(cancel);
+  await act(async()=>cancel.click());assert.match(body(),/cancelled/i);
+  await act(async()=>cancelled.resolve(validPair({project:original,a:'a-new',b:'b-old'})));
+  assert.doesNotMatch(body(),/Facility energy savings/);assert.deepEqual(compareCalls(),[['a-new','b-new'],['a-new','b-old']]);
+  const late=gate();compare=()=>late.promise;await choose('B','b-new');await choose('B','b-old');
+  assert.doesNotMatch(body(),/Checked b-new|Facility energy savings/);
+  compare=args=>validPair(args,[]);await act(async()=>late.resolve(validPair({project:original,a:'a-new',b:'b-new'})));
+  assert.match(body(),/No design differences were reported/);assert.match(panel('Proposed B').textContent,/Checked b-old/);
+  assert.deepEqual(compareCalls().slice(2),[['a-new','b-new'],['a-new','b-old']]);assert.equal(cancels.length,2);assert.deepEqual(singleCalls(),[]);
+});
+test.after(async()=>{if(root)await act(()=>root.unmount());dom.window.close();});

@@ -622,16 +622,17 @@ pub(crate) mod tests {
 
     // Original synthetic geometry; this fixture verifies document operations,
     // not engine execution, architectural fidelity or physical qualification.
-    fn source_glb() -> Vec<u8> {
-        let mut binary = Vec::new();
+    pub(crate) fn source_glb(triangles: usize) -> Vec<u8> {
+        let mut triangle = Vec::new();
         for point in [[0f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]] {
             for coordinate in point {
-                binary.extend(coordinate.to_le_bytes());
+                triangle.extend(coordinate.to_le_bytes());
             }
         }
-        let document = json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":36}],
-            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],
-            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+        let binary = triangle.repeat(triangles);
+        let document = json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":binary.len()}],
+            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":binary.len()}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":triangles * 3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
             "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
             "nodes":[{"name":"Original synthetic occurrence","mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
         let mut metadata = serde_json::to_vec(&document).unwrap();
@@ -667,7 +668,7 @@ pub(crate) mod tests {
             .unwrap();
         let root = temp.path().join("project");
         let source = temp.path().join("original.glb");
-        fs::write(&source, source_glb()).unwrap();
+        fs::write(&source, source_glb(1)).unwrap();
         let saved =
             crate::save_project(&root, &crate::energy_services::example_document(), None).unwrap();
         let imported = reference::import_project(

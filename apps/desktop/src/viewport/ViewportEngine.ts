@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ViewportFrame } from './ViewportFrame';
 import type { Model, Vec3 } from '../types';
 import { luxColor } from '../presentation.mjs';
 import { candidateForHandle, candidateForPlanarMove, convexHull, handleDefinitions, localToWorld, mergeSelection, nearestSnap, previewWireSegments, rectangleSelect, renderToWorld, selectionIntent, snapCandidates, snapScalar, worldToLocal, worldToRender } from './interaction.mjs';
@@ -7,6 +8,7 @@ import type { CameraState, SceneViewProps, SemanticObject, ViewId } from './type
 
 export const VIEW_IDS: ViewId[] = ['top', 'perspective', 'front', 'right'];
 type Camera = THREE.PerspectiveCamera | THREE.OrthographicCamera;
+type Renderer = Pick<THREE.WebGLRenderer, 'domElement' | 'setPixelRatio' | 'setScissorTest' | 'setSize' | 'setViewport' | 'setScissor' | 'setClearColor' | 'render' | 'dispose'>;
 type Handle = { id: string; axis: number; kind: 'move' | 'resize' | 'rotate'; label: string; path: string[]; multiplier: number; planar?: boolean };
 interface View { id: ViewId; camera: Camera; target: THREE.Vector3; element: HTMLDivElement }
 interface SurfaceNode { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; edge: THREE.LineSegments<THREE.EdgesGeometry, THREE.LineBasicMaterial>; signature: string; entityId: string; material: string }
@@ -36,7 +38,8 @@ function release(object: THREE.Object3D) {
 // reconstruct the renderer or camera objects. Coordinates persisted by the app
 // remain world ENU; Three.js alone uses the right-handed [x,z,-y] rotation.
 export class ViewportEngine {
-  private renderer: THREE.WebGLRenderer;
+  private renderer: Renderer;
+  private redraw = new ViewportFrame(() => this.render());
   private scene = new THREE.Scene();
   private surfaces = new Map<string, SurfaceNode>();
   private objects = new Map<string, SemanticObject>();
@@ -61,9 +64,9 @@ export class ViewportEngine {
   private disposers: (() => void)[] = [];
   private snapPoints: { position: number[]; kind: string; objectId: string }[] = [];
 
-  constructor(private root: HTMLDivElement, elements: Record<ViewId, HTMLDivElement>, props: SceneViewProps, private onOverlay: (overlay: ViewportOverlay) => void) {
+  constructor(private root: HTMLDivElement, elements: Record<ViewId, HTMLDivElement>, props: SceneViewProps, private onOverlay: (overlay: ViewportOverlay) => void, rendererFactory: () => Renderer = () => new THREE.WebGLRenderer({ antialias: true, alpha: false })) {
     this.props = props;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    this.renderer = rendererFactory();
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); this.renderer.setScissorTest(true);
     this.renderer.domElement.setAttribute('aria-hidden', 'true');
     Object.assign(this.renderer.domElement.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', pointerEvents: 'none' });
@@ -82,17 +85,18 @@ export class ViewportEngine {
     }
     this.bindGlobalEvents();
     this.observer = new ResizeObserver(() => this.resize()); this.observer.observe(root); this.resize();
-    this.update(props); this.renderer.setAnimationLoop(() => this.render());
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.redraw.request);
+    this.update(props);
   }
   private bindViewEvents(view: View) {
       const { id, camera, element } = view;
       const down = (e: PointerEvent) => this.pointerDown(view, e), move = (e: PointerEvent) => this.pointerMove(view, e), up = (e: PointerEvent) => this.pointerUp(view, e);
-      const wheel = (e: WheelEvent) => { e.preventDefault(); this.activate(id); const factor = Math.exp(Math.max(-100, Math.min(100, e.deltaY)) * 0.0015); if (camera instanceof THREE.OrthographicCamera) camera.zoom = THREE.MathUtils.clamp(camera.zoom / factor, 0.02, 10000); else camera.position.sub(view.target).multiplyScalar(factor).clampLength(0.1, 10000).add(view.target); camera.updateProjectionMatrix(); this.saveCameras(); };
+      const wheel = (e: WheelEvent) => { e.preventDefault(); this.activate(id); const factor = Math.exp(Math.max(-100, Math.min(100, e.deltaY)) * 0.0015); if (camera instanceof THREE.OrthographicCamera) camera.zoom = THREE.MathUtils.clamp(camera.zoom / factor, 0.02, 10000); else camera.position.sub(view.target).multiplyScalar(factor).clampLength(0.1, 10000).add(view.target); camera.updateProjectionMatrix(); this.redraw.request(); this.saveCameras(); };
       const keyboard = (e: KeyboardEvent) => {
         if (e.target !== element || e.ctrlKey || e.altKey || e.metaKey) return;
         const step: Record<string, [number, number]> = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] };
         if (step[e.key]) { e.preventDefault(); e.stopPropagation(); this.activate(id); this.navigate(view, new THREE.Vector2(...step[e.key]), e.shiftKey); this.saveCameras(); }
-        else if (['+', '=', '-', '_'].includes(e.key)) { e.preventDefault(); e.stopPropagation(); this.activate(id); const factor = ['-', '_'].includes(e.key) ? 1.15 : 1 / 1.15; if (camera instanceof THREE.OrthographicCamera) camera.zoom = THREE.MathUtils.clamp(camera.zoom / factor, 0.02, 10000); else camera.position.sub(view.target).multiplyScalar(factor).clampLength(0.1, 10000).add(view.target); camera.updateProjectionMatrix(); this.saveCameras(); }
+        else if (['+', '=', '-', '_'].includes(e.key)) { e.preventDefault(); e.stopPropagation(); this.activate(id); const factor = ['-', '_'].includes(e.key) ? 1.15 : 1 / 1.15; if (camera instanceof THREE.OrthographicCamera) camera.zoom = THREE.MathUtils.clamp(camera.zoom / factor, 0.02, 10000); else camera.position.sub(view.target).multiplyScalar(factor).clampLength(0.1, 10000).add(view.target); camera.updateProjectionMatrix(); this.redraw.request(); this.saveCameras(); }
       };
       const cancelled = (e: PointerEvent) => { if (this.drag?.pointerId === e.pointerId) this.cancel(); };
       const context = (e: Event) => e.preventDefault();
@@ -118,7 +122,7 @@ export class ViewportEngine {
   private emit(patch: Partial<ViewportOverlay>) { this.overlay = { ...this.overlay, ...patch }; this.onOverlay(this.overlay); }
   private resetSelectionMode() { if (this.props.selectionMode && this.props.selectionMode !== 'replace') { this.props = { ...this.props, selectionMode: 'replace' }; this.props.onSelectionModeChange?.('replace'); } }
   private activate(id: ViewId) { if (this.props.display.active_view !== id) { this.props = { ...this.props, display: { ...this.props.display, active_view: id } }; this.props.onDisplayChange(this.props.display); } }
-  private resize() { this.renderer.setSize(Math.max(1, this.root.clientWidth), Math.max(1, this.root.clientHeight), false); }
+  private resize() { this.renderer.setSize(Math.max(1, this.root.clientWidth), Math.max(1, this.root.clientHeight), false); this.redraw.request(); }
   private makeGrid() {
     const points: number[] = [];
     for (let n = -50; n <= 50; n++) { points.push(n, 0, -50, n, 0, 50, -50, 0, n, 50, 0, n); }
@@ -132,13 +136,15 @@ export class ViewportEngine {
     const changedDocument = this.documentId !== props.documentId;
     const changedSelectionMode = (this.props.selectionMode ?? 'replace') !== (props.selectionMode ?? 'replace');
     const changedEditContext = this.props.validated?.scientific_input_hash !== props.validated?.scientific_input_hash || this.props.selection.join('|') !== props.selection.join('|') || this.props.tool !== props.tool || changedSelectionMode;
+    const appearanceChanged = changedDocument || changedEditContext || this.props.display !== props.display
+      || this.props.disabled !== props.disabled || this.props.lux !== props.lux || this.props.scale !== props.scale;
     this.props = props;
     if (changedSelectionMode && this.overlay.chooser) this.emit({ chooser: null, hover: null });
     if (changedDocument) { this.cancel(); this.documentId = props.documentId; this.awaitingFrame = true; for (const view of this.views.values()) if (props.display.cameras[view.id]) this.restoreCamera(view, props.display.cameras[view.id]!); }
     else if (this.drag?.handle && (changedEditContext || props.disabled || !this.state(props.selection[0]).visible || this.state(props.selection[0]).locked)) this.cancel();
     if (props.validated && this.signature !== props.validated.scientific_input_hash) { this.syncGeometry(); this.signature = props.validated.scientific_input_hash; }
     if (props.validated && this.awaitingFrame) { for (const id of VIEW_IDS) if (!props.display.cameras[id]) this.frame(id); this.awaitingFrame = false; }
-    this.syncAppearance(); this.syncHandles();
+    if (appearanceChanged) { this.syncAppearance(); this.syncHandles(); }
     const command = props.viewCommand;
     if (command && command.sequence !== this.lastCommand) {
       this.lastCommand = command.sequence;
@@ -201,6 +207,7 @@ export class ViewportEngine {
   private state(id: string) { const object = this.objects.get(id); return object ? objectVisibility(id, object.layer, this.props.display) : { visible: false, locked: true, color: '#aaa' }; }
   private selected(id: string) { return this.props.selection.includes(id) || (id.startsWith('surface:') && this.props.selection.includes('room')); }
   private syncAppearance() {
+    this.redraw.request();
     const { display, lux, scale } = this.props;
     for (const node of this.surfaces.values()) {
       const state = this.state(node.entityId), selected = this.selected(node.entityId), hovered = this.overlay.hover === node.entityId;
@@ -235,7 +242,7 @@ export class ViewportEngine {
     const priorDirection = view.camera.position.clone().sub(view.target); view.target.copy(center);
     if (view.camera instanceof THREE.PerspectiveCamera) { const direction = priorDirection; if (direction.length() < 0.1 || this.awaitingFrame) direction.set(1, 0.8, 1.2); view.camera.position.copy(center).addScaledVector(direction.normalize(), span * 1.8); }
     else { const size = bounds.getSize(new THREE.Vector3()), aspect = Math.max(0.1, view.element.clientWidth / Math.max(1, view.element.clientHeight)); const projectedHeight = view.id === 'top' ? size.z : size.y, projectedWidth = view.id === 'right' ? size.z : size.x; const viewSpan = Math.max(projectedHeight, projectedWidth / aspect, 0.4); view.camera.position.copy(center).add(new THREE.Vector3(0, 0, span * 2)); view.camera.zoom = 12 / (viewSpan * 1.35); this.fixOrthoDirection(view); }
-    view.camera.lookAt(center); view.camera.updateProjectionMatrix();
+    view.camera.lookAt(center); view.camera.updateProjectionMatrix(); this.redraw.request();
   }
   private project(point: number[], view: View): [number, number] | null {
     const p = vector(point as Vec3).project(view.camera); if (p.z < -1 || p.z > 1) return null;
@@ -330,7 +337,7 @@ export class ViewportEngine {
       const spherical = new THREE.Spherical().setFromVector3(camera.position.clone().sub(view.target)); spherical.theta -= delta.x * 0.007; spherical.phi = THREE.MathUtils.clamp(spherical.phi - delta.y * 0.007, 0.02, Math.PI - 0.02);
       camera.position.copy(view.target).add(new THREE.Vector3().setFromSpherical(spherical));
     }
-    camera.lookAt(view.target); camera.updateMatrixWorld();
+    camera.lookAt(view.target); camera.updateMatrixWorld(); this.redraw.request();
   }
   private dragHandle(view: View, p: THREE.Vector2) {
     const d = this.drag!, handle = d.handle!; let delta: number;
@@ -372,6 +379,7 @@ export class ViewportEngine {
     if (this.cells) this.cells.visible = false;
   }
   private previewGeometry(d: Drag) {
+    this.redraw.request();
     for (const child of [...this.ghost.children]) release(child);
     if (!d.candidate) return;
     const segments = previewWireSegments(d.candidate, this.props.selection[0]);
@@ -466,5 +474,5 @@ export class ViewportEngine {
       this.renderer.setClearColor(view.id === 'perspective' ? 0xe6eaed : 0xf2f4f5); this.renderer.render(this.scene, camera);
     }
   }
-  dispose() { this.cancel(); this.renderer.setAnimationLoop(null); this.observer.disconnect(); this.disposers.forEach(f => f()); for (const child of [...this.scene.children]) release(child); this.renderer.dispose(); this.renderer.domElement.remove(); }
+  dispose() { this.redraw.dispose(); this.renderer.domElement.removeEventListener('webglcontextrestored', this.redraw.request); this.cancel(); this.observer.disconnect(); this.disposers.forEach(f => f()); for (const child of [...this.scene.children]) release(child); this.renderer.dispose(); this.renderer.domElement.remove(); }
 }

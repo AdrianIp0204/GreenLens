@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ViewId } from '../viewport/types';
 import type { ReferenceMeasurement, ReferenceReportView, ReferenceReportViewCapture } from '../reference/types';
 import { THERMAL_LAYERS, THERMAL_VIEWS, type ThermalScene, type ThermalSceneObject, type useThermalPresentation } from './thermal-presentation';
@@ -13,7 +13,8 @@ const PAGE=100;
 /** Persistent cameras display only Rust-admitted scientific and architectural geometry. */
 export default function ThermalView(props:Props){
   const {scene,presentation,locks,disabled,reference}=props,display=presentation.value;
-  const refDisplay=referencePresentation(display.reference,reference?.manifest.revision_sha256??'');
+  const revision=reference?.manifest.revision_sha256??'';
+  const refDisplay=useMemo(()=>referencePresentation(display.reference,revision),[display.reference,revision]);
   const fixed=display.fixed_report_frame,activeFixed=fixed?.viewport===display.active_view?fixed:null;
   const shownSection=activeFixed?(activeFixed.definition.section??{axis:'off' as const,offset_m:0,keep:'below' as const}):refDisplay.section;
   const host=useRef<HTMLDivElement>(null),panes=useRef<Partial<Record<ViewId,HTMLDivElement>>>({}),engine=useRef<ThermalViewport|null>(null),current=useRef(props);current.current=props;
@@ -38,11 +39,19 @@ export default function ThermalView(props:Props){
   useEffect(()=>{try{engine.current?.update(viewportProps());if((scene||reference)&&pendingFit.current)requestFit(pendingFit.current);}catch(e){setError(String(e));}},[scene,display,disabled,presentation.key,reference,props.referenceOccurrenceId,measure,measureVertices]);
   useEffect(()=>{cancelMeasure();setPage(0);setReportViewBusy(false);setReportViewStatus('');},[presentation.key,reference?.manifest.revision_sha256]);
   useEffect(()=>{if(props.referenceOccurrenceId)setTree('reference');},[props.referenceOccurrenceId]);
-  const selected=scene?.objects.find(o=>o.id===display.selected),objects=scene?.objects??[],referenceSelected=reference?.manifest.occurrences.find(o=>o.id===props.referenceOccurrenceId);
+  const occurrences=reference?.manifest.occurrences;
+  const occurrenceById=useMemo(()=>new Map(occurrences?.map(o=>[o.id,o])??[]),[occurrences]);
+  const selected=scene?.objects.find(o=>o.id===display.selected),objects=scene?.objects??[],referenceSelected=occurrenceById.get(props.referenceOccurrenceId??'');
   const query=search.trim().toLowerCase();const rows=objects.filter(o=>!query||`${o.label} ${o.id} ${o.zone_id??''} ${o.storey??''} ${o.kind}`.toLowerCase().includes(query));
-  const refRows=reference?.manifest.occurrences.filter(o=>!query||`${o.label} ${o.id} ${referenceMappingLabel(reference,o.id)}`.toLowerCase().includes(query))??[],lastPage=Math.max(0,Math.ceil(refRows.length/PAGE)-1),shownPage=Math.min(page,lastPage);
+  const {mappingRelationship,mappingStates,declaredMappingStates}=reference??{};
+  const refRows=useMemo(()=>{
+    if(!query||!occurrences)return occurrences??[];
+    const mappings={mappingStates,declaredMappingStates,mappingRelationship};
+    return occurrences.filter(o=>`${o.label} ${o.id} ${referenceMappingLabel(mappings,o.id)}`.toLowerCase().includes(query));
+  },[occurrences,query,mappingRelationship,mappingStates,declaredMappingStates]);
+  const lastPage=Math.max(0,Math.ceil(refRows.length/PAGE)-1),shownPage=Math.min(page,lastPage);
   const isReference=Boolean(reference&&tree==='reference');
-  const isReferenceVisible=occurrenceVisibility(new Map(reference?.manifest.occurrences.map(o=>[o.id,o])??[]),refDisplay);
+  const isReferenceVisible=useMemo(()=>occurrenceVisibility(occurrenceById,refDisplay),[occurrenceById,refDisplay]);
   const toggleHidden=()=>{if(isReference){if(referenceSelected&&!refDisplay.hidden.includes(referenceSelected.id)&&refDisplay.hidden.length>=1024){setError('The display cache supports 1,024 individually hidden references. Hide a parent group, isolate a scope, or show all before hiding more.');return;}if(referenceSelected)updateReference(p=>({...p,hidden:p.hidden.includes(referenceSelected.id)?p.hidden.filter(id=>id!==referenceSelected.id):p.hidden.length<1024?[...p.hidden,referenceSelected.id]:p.hidden}));}else if(selected)presentation.update(p=>({...p,hidden:p.hidden.includes(selected.id)?p.hidden.filter(id=>id!==selected.id):[...p.hidden,selected.id]}));};
   const lock=async()=>{if(!selected)return;try{await props.onLocks(locks.includes(selected.id)?locks.filter(id=>id!==selected.id):[...locks,selected.id]);}catch(e){setError(String(e));}};
   const beginResize=(event:React.PointerEvent)=>{event.preventDefault();const x=event.clientX,width=display.tree_width;const move=(e:PointerEvent)=>presentation.update(p=>({...p,tree_width:Math.max(150,Math.min(420,width+e.clientX-x))}));const stop=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',stop);window.removeEventListener('pointercancel',stop);window.removeEventListener('blur',stop);resizeCleanup.current=null;};resizeCleanup.current?.();resizeCleanup.current=stop;window.addEventListener('pointermove',move);window.addEventListener('pointerup',stop);window.addEventListener('pointercancel',stop);window.addEventListener('blur',stop);};

@@ -124,6 +124,20 @@ for (const filename of currentJobs.keys()) {
   test(`${filename}: main and PR checks stay enabled behind the early source guard`, () => assertCurrent(source(filename), filename));
 }
 
+test('Windows packages the frontend produced by the standalone Tauri build hook', () => {
+  const filename = 'energy-windows.yml';
+  const build = workflow(source(filename), filename).jobs.get('build').lines.map(line => line.trim());
+  const desktop = new URL('../apps/desktop/', import.meta.url);
+  const { scripts } = JSON.parse(readFileSync(new URL('package.json', desktop), 'utf8'));
+  const config = JSON.parse(readFileSync(new URL('src-tauri/tauri.conf.json', desktop), 'utf8'));
+  assert.equal(build.filter(line => line === 'npm run tauri -- build --ci').length, 1);
+  assert.ok(!build.some(line => /^npm run build\b|^npx vite build\b/.test(line)));
+  assert.equal(scripts.tauri, 'tauri');
+  assert.equal(config.build.beforeBuildCommand, 'npm run build');
+  assert.equal(scripts.build, 'npm run check && vite build');
+  assert.equal(config.build.frontendDist, '../dist');
+});
+
 test('the retired-workflow guard rejects removed, permissive, duplicate and extra job conditions', () => {
   const filename = 'reference-a8504-pilot.yml';
   const original = source(filename).replaceAll('\r\n', '\n');

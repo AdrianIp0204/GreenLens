@@ -24,26 +24,36 @@ export function useReferenceModel(path:string,project:ClimateProjectDocument|nul
   useEffect(()=>{
     let alive=true;if(!asset||!path||!project){setSnapshot({key,overlay:null,error:''});return;}
     let pending:BoundedRead<unknown>|null=null;
-    const read=async<T,>(command:string,args:Record<string,unknown>):Promise<T>=>{
-      const task=largeReadQueue.enqueue(()=>invoke<T>(command,args));pending=task;
+    let loadId:string|null=null,closing:Promise<void>|undefined;
+    const close=()=>{
+      if(loadId!==null)closing??=invoke<void>('reference_load_close',{loadId});
+      return closing;
+    };
+    const read=async<T,>(run:()=>Promise<T>):Promise<T>=>{
+      const task=largeReadQueue.enqueue(run);pending=task;
       try{return await task.promise;}finally{if(pending===task)pending=null;}
     };
     setSnapshot({key,overlay:null,error:''});
     void(async()=>{
-      const manifest=await read<ReferenceModel>('reference_manifest',{path,project,assetId:asset.id});
+      const manifest=await read(async()=>{
+        const started=await invoke<{load_id:string;manifest:ReferenceModel}>('reference_load_begin',{path,project,assetId:asset.id});
+        // Capture the handle even when cancellation suppresses the queued response.
+        loadId=started.load_id;
+        return started.manifest;
+      });
       if(!alive)return;
       const chunks:ReferenceOverlayData['chunks']=[];
       const publish=(loading:boolean)=>setSnapshot({key,error:'',overlay:{assetId:asset.id,manifest,chunks:[...chunks],loading,status:loading?`Loading admitted geometry ${chunks.length}/${manifest.chunks.length}`:'Admitted geometry loaded; display-only overlay'}});
-      publish(true);
+      publish(manifest.chunks.length>0);
       for(let index=0;index<manifest.chunks.length;index++){
         if(!alive)return;
-        const triangles=await read<ReferenceTriangle[]>('reference_chunk',{path,project,assetId:asset.id,index});
+        const triangles=await read(()=>invoke<ReferenceTriangle[]>('reference_load_chunk',{loadId,index}));
         if(!alive)return;
         chunks.push(compactReferenceChunk(index,triangles,manifest.bounds.min_m));publish(index+1<manifest.chunks.length);
-        await new Promise(resolve=>setTimeout(resolve,0));
+        if(index+1<manifest.chunks.length)await new Promise(resolve=>setTimeout(resolve,0));
       }
-    })().catch(e=>{if(alive)setSnapshot({key,overlay:null,error:String(e)});});
-    return()=>{alive=false;pending?.cancel();};
+    })().finally(close).catch(e=>{if(alive)setSnapshot({key,overlay:null,error:String(e)});});
+    return()=>{alive=false;pending?.cancel();void close()?.catch(()=>{});};
   },[key]);
   useEffect(()=>{
     let alive=true;if(!asset||!project||!path)return;
@@ -66,5 +76,6 @@ export function useReferenceModel(path:string,project:ClimateProjectDocument|nul
   const declaredMappingStates=useMemo(()=>Object.fromEntries((scope?.mappings??[]).map(m=>[m.occurrence_id,m.status])),[scope]);
   const mappingStates=mappingRelationship==='current'?declaredMappingStates:undefined;
   const mappingDisclosure=mappingRelationship==='current'?'Mappings are current for the accepted inputs assessed by Rust; this does not establish architectural equivalence or scientific qualification.':mappingRelationship==='stale'?`Mappings are historical: the accepted scope is stale for current scientific inputs. ${applicableAssessment?.stale_reasons.map(r=>r.message).join(' ')??''} Current mapping colors are withheld.`:mappingRelationship==='pending'?'Checking mapping relationship against current scientific inputs. Current mapping colors are withheld pending Rust assessment.':`Mapping relationship is unassessed. ${assessmentError||(!scope?'No scope is accepted.':'No applicable assessment is available.')} Current mapping colors are withheld.`;
-  return {overlay:overlay?{...overlay,mappingStates,declaredMappingStates,mappingRelationship,mappingDisclosure}:null,context:context.key===modelsKey?context.value:null,assessment:applicableAssessment,error:[snapshot.key===key?snapshot.error:'',context.key===modelsKey?context.error:'',assessmentError].filter(Boolean).join('\n')};
+  const displayedOverlay=useMemo(()=>overlay?{...overlay,mappingStates,declaredMappingStates,mappingRelationship,mappingDisclosure}:null,[overlay,mappingStates,declaredMappingStates,mappingRelationship,mappingDisclosure]);
+  return {overlay:displayedOverlay,context:context.key===modelsKey?context.value:null,assessment:applicableAssessment,error:[snapshot.key===key?snapshot.error:'',context.key===modelsKey?context.error:'',assessmentError].filter(Boolean).join('\n')};
 }

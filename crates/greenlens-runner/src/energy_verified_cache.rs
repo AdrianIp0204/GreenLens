@@ -540,6 +540,26 @@ mod tests {
         let a = pair.get("A").expect("A run");
         let b = pair.get("B").expect("B run");
         let after_open = project_open::test_numeric_passes();
+        let query = serde_json::from_value::<crate::energy_inspection::EnergyEvidenceQuery>(
+            serde_json::json!({"command":"energy_compare","arguments":{
+                "path":root, "project":view.project, "a":a, "b":b
+            }}),
+        )
+        .unwrap();
+        let assemblies = &crate::energy_services::CASE_ASSEMBLIES;
+        let before_pair = assemblies.get();
+        let compared = query
+            .execute(Arc::new(AtomicBool::new(false)), |_| {})
+            .unwrap();
+        assert_eq!(assemblies.get() - before_pair, 2);
+        for (side, id) in [("baseline", a), ("proposed", b)] {
+            let summary = energy.runs.iter().find(|run| &run.id == id).unwrap();
+            assert_eq!(compared["data"][side]["run_id"], summary.id);
+            assert_eq!(
+                compared["data"][side]["record_sha256"],
+                summary.record_sha256
+            );
+        }
         for _ in 0..2 {
             crate::energy_services::report_case(&root, &view.project, a).unwrap();
             crate::energy_services::report_case(&root, &view.project, b).unwrap();

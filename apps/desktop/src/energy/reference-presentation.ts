@@ -7,7 +7,7 @@ export type ReferenceMappingRelationship = 'current'|'stale'|'pending'|'unassess
 export type ReferenceOverlayData = { assetId:string; manifest:ReferenceModel; chunks:ReferenceRenderChunk[]; loading:boolean; status?:string; mappingStates?:Record<string,MappingStatus>; declaredMappingStates?:Record<string,MappingStatus>; mappingRelationship?:ReferenceMappingRelationship; mappingDisclosure?:string };
 /** Relationship is supplied by the exact Rust assessment request, never inferred
  * from an occurrence's presence or a saved mapping declaration. */
-export function referenceMappingLabel(data:ReferenceOverlayData,id:string):string {
+export function referenceMappingLabel(data:Pick<ReferenceOverlayData,'mappingRelationship'|'mappingStates'|'declaredMappingStates'>,id:string):string {
   const status=(data.declaredMappingStates?.[id]??data.mappingStates?.[id]??'unresolved').replaceAll('_',' ');
   if(data.mappingRelationship==='current')return status;
   if(data.mappingRelationship==='stale')return `Historical ${status} · stale scope`;

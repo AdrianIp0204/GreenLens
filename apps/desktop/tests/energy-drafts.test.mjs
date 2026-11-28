@@ -205,8 +205,9 @@ async function setup({retainCache=false,workspace=false,objects=false,reports=fa
     if(command==='cancel_project_verification')return;
     if(command==='dialog_open_reference_glb')return 'original-synthetic.glb';
     if(command==='reference_import'){if(referenceImportGate)await referenceImportGate;const next=structuredClone(args.project);next.architecture={schema_version:'greenlens.architectural-project.v1',assets:[{...referenceAsset,revision_sha256:referenceRevision}],active_asset_id:referenceAsset.id,scope:next.architecture?.scope??null};return view(next);}
-    if(command==='reference_manifest'){if(referenceManifestGate)await referenceManifestGate;return{...referenceManifest(),revision_sha256:args.project.architecture.assets[0].revision_sha256};}
-    if(command==='reference_chunk')return[{occurrence_index:0,material_index:null,vertices_m:[[0,0,0],[1,0,0],[0,1,0]]}];
+    if(command==='reference_load_begin'){if(referenceManifestGate)await referenceManifestGate;return{load_id:'drafts-reference',manifest:{...referenceManifest(),revision_sha256:args.project.architecture.assets[0].revision_sha256}};}
+    if(command==='reference_load_close')return;
+    if(command==='reference_load_chunk')return[{occurrence_index:0,material_index:null,vertices_m:[[0,0,0],[1,0,0],[0,1,0]]}];
     if(command==='reference_scope_context')return referenceContext(args.project);
     if(command==='reference_scope_assess')return referenceAssessment();
     if(command==='reference_revision_prepare'){if(revisionPrepareGate)await revisionPrepareGate;return carryPlan(args.project,args.parentRevisionSha256,args.candidateScope);}
@@ -897,6 +898,27 @@ test('explicit historical pair survives actual workspace discipline design and p
   await click('Switch design');await click('compare');assert.equal(input('Baseline').value,'__automatic__');assert.equal(input('Proposed').value,'__automatic__');await type(input('Proposed'),'historical-b');await click('Switch design');await click('compare');assert.equal(input('Baseline').value,'historical-a');assert.equal(input('Proposed').value,'historical-b');
   await click('reports');await click('Save As');await click('Daylight');await click('Energy');assert.match(issuePanel().textContent,/Baseline snapshot: historical-a.*Proposed snapshot: historical-b/);assert.equal(JSON.stringify(doc.project.energy.designs),inputsBefore);assert.equal(doc.history.past.length,0);
   await click('Open');await click('compare');assert.equal(input('Baseline').value,'__automatic__');assert.equal(input('Proposed').value,'__automatic__');assert.equal(doc.project.id,'other-project-id');
+});
+
+test('accepted B COP edit and undo propagate Automatic IDs through Compare, report actions and discipline remount',async()=>{
+  await issueSetup();
+  const original=structuredClone(doc.project.energy),cop=original.designs.B.model.zones[0].cooling_system.gross_rated_cop;
+  const services=globalThis.__draftIPC;
+  globalThis.__draftIPC=(command,args)=>{
+    if(command==='energy_default_runs'&&args.project.energy.designs.B.model.zones[0].cooling_system.gross_rated_cop!==cop)return {A:'report-a'};
+    return services(command,args);
+  };
+  await click('Proposed B');await click('compare');
+  assert.match(document.body.textContent,/Selected B snapshot: report-b/);
+  await click('model');await click('systems');await type(input('gross rated cop'),String(cop+1));await click('Validate and apply');
+  assert.equal(doc.project.energy.designs.B.model.zones[0].cooling_system.gross_rated_cop,cop+1);
+  await click('compare');assert.match(document.body.textContent,/Selected A snapshot: report-a/);assert.match(document.body.textContent,/No current B snapshot matches/);
+  await click('reports');await click('Daylight');await click('Energy');
+  assert.match(issuePanel().textContent,/Baseline snapshot: report-a.*Proposed snapshot: Not selected/);
+  for(const label of ['Generate reports…','Export portable evidence ZIP…','Issue exact selected report','Issue analytical design report'])assert.ok(button(label).disabled,label);
+  await click('Undo');await click('compare');
+  assert.equal(input('Proposed').value,'__automatic__');assert.match(document.body.textContent,/Selected B snapshot: report-b/);
+  assert.deepEqual(doc.project.energy.designs,original.designs);assert.deepEqual(doc.project.energy.runs,original.runs);assert.equal(count('energy_start'),0);
 });
 
 test('explicit no-run and unavailable cached run choices never fall back to automatic current snapshots',async()=>{

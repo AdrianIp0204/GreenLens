@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as THREE from 'three';
+import { frameClock } from './frame-clock.mjs';
 
 const compiled = new Map();
 function moduleUrl(url) {
@@ -30,9 +31,12 @@ function event(type, values = {}) {
   return result;
 }
 class Pane extends EventTarget {
-  clientWidth = 1200; clientHeight = 900; style = {}; tagName = 'DIV'; captures = new Set();
+  clientWidth = 1200; clientHeight = 900; style = {}; tagName = 'DIV'; captures = new Set(); dataset = {};
+  setAttribute() {}
+  prepend() {}
+  remove() {}
   closest() { return null; }
-  getBoundingClientRect() { return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight }; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight, bottom: this.clientHeight }; }
   focus() { this.focused = true; }
   setPointerCapture(id) { this.captures.add(id); }
   hasPointerCapture(id) { return this.captures.has(id); }
@@ -40,6 +44,51 @@ class Pane extends EventTarget {
     if (this.captures.delete(id)) this.dispatchEvent(event('lostpointercapture', { pointerId: id }));
   }
 }
+test('daylight four-pane redraw scheduling', () => {
+  const prior = [globalThis.window, globalThis.ResizeObserver, globalThis.devicePixelRatio];
+  const host = new Pane(), panes = Object.fromEntries(['top','perspective','front','right'].map(id => [id,new Pane()]));
+  globalThis.window = new EventTarget();
+  globalThis.devicePixelRatio = 1;
+  let onResize;
+  globalThis.ResizeObserver = class { constructor(callback){onResize=callback;} observe(){} disconnect(){} };
+  const clock = frameClock(window), draws = [];
+  const renderer = { domElement: new Pane(), render(scene,camera){draws.push(camera.uuid);}, setSize(){}, setPixelRatio(){},
+    setScissorTest(){}, setViewport(){}, setScissor(){}, setClearColor(){}, dispose(){} };
+  const props = {documentId:'schedule',validated:fixture,lux:null,scale:1,selection:[],display:defaultDisplay(),tool:'select',
+    onSelectionChange(){},onDisplayChange(){},onCommitCandidate:async()=>true};
+  const engine = new ViewportEngine(host, panes, props, ()=>{}, ()=>renderer);
+  try {
+    clock.tick();
+    const four=Object.values(panes).map(p=>p.dataset.cameraIdentity);
+    assert.deepEqual(draws,four);
+    draws.length=0;
+    for(let i=0;i<60;i++)clock.tick();
+    assert.deepEqual(draws,[]);
+    engine.update({...props,onSelectionChange(){}});
+    assert.equal(clock.pending,0,'updating callbacks alone does not draw');
+    panes.perspective.dispatchEvent(event('wheel',{deltaY:-60}));
+    onResize();
+    engine.hover('window');
+    assert.equal(clock.pending,1);
+    clock.tick();
+    assert.deepEqual(draws,four);
+    draws.length=0;
+    const display={...props.display,mode:'analysis',maximized_view:'front'};
+    const lux=fixture.sensor_grid.sensors.map(()=>250);
+    engine.update({...props,display,lux,selection:['window']});
+    panes.front.dispatchEvent(event('keydown',{key:'ArrowLeft'}));
+    clock.tick();
+    assert.deepEqual(draws,[panes.front.dataset.cameraIdentity]);
+    assert.equal(engine.cells.visible,true,'analysis overlay is drawn with the new result');
+    onResize();
+    assert.equal(clock.pending,1);
+  } finally {
+    const before=draws.length;
+    engine.dispose();clock.tick();
+    assert.equal(draws.length,before);assert.equal(clock.pending,0);
+    [globalThis.window, globalThis.ResizeObserver, globalThis.devicePixelRatio]=prior;
+  }
+});
 function harness(selectionMode = 'replace', viewId = 'front') {
   const pane = new Pane(), host = new EventTarget(), priorWindow = globalThis.window;
   globalThis.window = host;
@@ -57,6 +106,7 @@ function harness(selectionMode = 'replace', viewId = 'front') {
     plane: new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()), raycaster: new THREE.Raycaster(),
     disposers: [], drag: null, pending: false, signature: fixture.scientific_input_hash, documentId: 'fixture', awaitingFrame: false,
     overlay: { rectangle: null, chooser: null, hover: null, snap: null, preview: null }, handleKey: '', lastCommand: -1,
+    redraw: {request(){state.redrawRequests=(state.redrawRequests??0)+1;}},
     onOverlay: overlay => { state.overlay = overlay; },
   });
   engine.plane.userData.entityId = 'sensor-plane';
@@ -253,7 +303,9 @@ test('pointer cancel, lost capture and window blur cancel provisional edits with
 test('ordinary Move release commits once despite synchronous lost-capture delivery', async () => {
   const h = harness();
   try {
+    const priorDraws=h.state.redrawRequests;
     h.beginDrag(); const preview = structuredClone(h.state.candidate);
+    assert.ok(h.state.redrawRequests>priorDraws,'dragging the actual handle requests its preview draw');
     h.pointer('pointerup', { clientX: h.center[0] + 35, clientY: h.center[1] - 20 });
     await Promise.resolve();
     assert.deepEqual(h.state.commits, [preview]); assert.equal(h.state.candidate, null);

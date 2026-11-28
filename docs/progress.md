@@ -1,5 +1,7 @@
 # Progress and acceptance evidence
 
+2026-11-28 maintenance on `e59029d`: Automatic A/B selection uses current input and method matches. In the mounted Compare regression, a valid pair takes one paired request and zero individual result reads (previously two). With 16 progressive chunks of 8,192 triangles, index assignments fell from 136 to 16. Both four-pane viewports submitted zero draws over 60 idle frames (previously 240 each). The Windows package uses the standalone Tauri frontend build hook. Start with the [v0.8 evaluator guide](v0.8-usage.md). Verification covers source and synthetic display behavior. Installed and scientific acceptance retain their recorded status.
+
 Oct22 v3 N/A/precision: source-verified, native-unverified; `v0.8-oct22-presentation-continuation.md`.
 
 2026-10-22: branch consolidation and path/CI guards; see source-only `v0.8-main-consolidation.md`. Historical/native/SKP limits unchanged; acceptance incomplete.

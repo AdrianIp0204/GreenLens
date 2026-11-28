@@ -123,6 +123,38 @@ pub async fn reference_chunk(
     .await
 }
 #[tauri::command]
+pub async fn reference_load_begin(
+    app: tauri::AppHandle,
+    path: String,
+    project: Project,
+    asset_id: String,
+) -> CommandResult<service::ReferenceLoadStarted> {
+    blocking(move || {
+        app.state::<service::ReferenceLoads>()
+            .begin(Path::new(&path), &project, &asset_id)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn reference_load_chunk(
+    app: tauri::AppHandle,
+    load_id: String,
+    index: usize,
+) -> CommandResult<Vec<ReferenceTriangle>> {
+    blocking(move || {
+        app.state::<service::ReferenceLoads>()
+            .chunk(&load_id, index)
+    })
+    .await
+}
+#[tauri::command]
+pub fn reference_load_close(
+    loads: tauri::State<service::ReferenceLoads>,
+    load_id: String,
+) -> CommandResult<()> {
+    loads.close(&load_id).map_err(crate::error)
+}
+#[tauri::command]
 pub async fn reference_measure(
     path: String,
     project: Project,

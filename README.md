@@ -1,12 +1,16 @@
 # GreenLens
 
-Local-first building environmental simulation with Rust, a native Tauri desktop, Radiance and separately installed EnergyPlus.
+GreenLens is a local-first Windows preview for comparing small-building energy designs and inspecting the evidence behind each result. It also retains earlier Radiance daylight studies.
+
+**Start with the [v0.8 evaluator guide](docs/v0.8-usage.md).** Open the original four-zone A/B example to inspect its inputs, or read the [issued design report record](docs/evidence/v0.8/f2197f3-vd2-outcome.md) without installing an engine. The installed application at `f2197f3` produced that report from a retained ten-minute A/B pair with five-minute sensitivity runs. The record identifies the inputs, measured outcomes and 34 reproduced products.
 
 The active bounded v0.8 continuation repairs report delivery and adds explicit B-only design proposals with matched analytical drawings. **Acceptance remains incomplete.** See the [specification](docs/v0.8-spec.md), [acceptance](docs/v0.8-acceptance.md), [delivery](docs/v0.8-delivery.md) and [progress](docs/progress.md). Expanded development protocols remain source-only in `docs/v0.8-report-design-continuation.md`.
 
 Prior features and source-bound outcomes remain documented: [v0.7 revisions/issues](docs/v0.7-delivery.md), [v0.6 reference/scope intake](docs/v0.6-delivery.md), [v0.5 thermal forms](docs/v0.5-delivery.md), and [v0.4 annual energy/reporting](docs/v0.4-delivery.md). Their incomplete native rows remain open. The private architectural case is undecoded; synthetic success cannot accept it.
 
 The v0.5 real-weather/curve qualification remains stopped. Energy uses a separate thermal model and [method](docs/v0.4-energy-method.md); historical CI does not establish acceptance for new source. Unknown valid models may execute with Unassessed scientific status.
+
+## Historical daylight guides
 
 The historical v0.3 climate-daylight methods remain **failed/unqualified**. Their finite reference investigation is exhausted and closed; energy work neither reopens it nor transfers qualification to it. Historical inspection and replay remain available. See the [retained climate status](docs/v0.3-status.md) and [qualification continuation](docs/v0.3-qualification-continuation.md).
 
@@ -20,15 +24,15 @@ The completed v0.1 [implementation plan](docs/implementation-plan.md), [scientif
 
 The daylight workflow models one rectangular room, a rectangular window, an optional horizontal overhang and a detached opaque obstruction. Inputs and completed runs stay in portable local project directories. Normal calculation requires no internet, cloud account, paid service or Python runtime.
 
-Start with the [installation and launch guide](docs/installation.md). Fresh v0.2 checks are recorded in [scientific and CLI verification](docs/v0.2-scientific-verification.md) and [installed workspace verification](docs/v0.2-native-verification.md). The [v0.1 package hashes](docs/release-artifacts.json) and [v0.1 CI record](docs/ci-evidence.json) describe the historical release only.
+The [installation guide](docs/installation.md) retains the daylight launch steps. Historical v0.2 checks are recorded in [scientific and CLI verification](docs/v0.2-scientific-verification.md) and [installed workspace verification](docs/v0.2-native-verification.md). The [v0.1 package hashes](docs/release-artifacts.json) and [v0.1 CI record](docs/ci-evidence.json) describe the historical release only.
 
-The current unsigned v0.3 candidate's installed binary and artifact identities are recorded in [native verification](docs/v0.3-native-verification.md); [CI and packaging](docs/v0.3-ci-package-validation.md) records separate outcomes. The historical [v0.2 artifact inventory](docs/v0.2-release-artifacts.json), [candidate 04](docs/v0.2-candidate04-artifacts.json) and [candidate 03](docs/v0.2-candidate03-artifacts.json) remain preserved. Acceptance status remains explicit; a built candidate is not a completed release.
+The unsigned v0.3 candidate's installed binary and artifact identities are recorded in [native verification](docs/v0.3-native-verification.md); [CI and packaging](docs/v0.3-ci-package-validation.md) records separate outcomes. The historical [v0.2 artifact inventory](docs/v0.2-release-artifacts.json), [candidate 04](docs/v0.2-candidate04-artifacts.json) and [candidate 03](docs/v0.2-candidate03-artifacts.json) remain preserved. Acceptance status remains explicit; a built candidate is not a completed release.
 
 ![Installed GreenLens four-view workspace showing explicit Add selection and two selected objects](docs/images/v0.2/selection-workspace-candidate05.jpg)
 
 [Native screenshot context and tested sizes](docs/images/v0.2/README.md).
 
-## Thermal workbench candidate
+## Historical v0.5 thermal workbench candidate
 
 The repaired local 0.5.0 candidate is built from application source `94a80e0`. Its [delivery guide](docs/v0.5-delivery.md) identifies the installer, CLI, example project, reports, prerequisites and precise verification limits. The installer is unsigned. Installation/payload checks passed on the existing host; installed interaction and clean-machine acceptance remain unverified.
 

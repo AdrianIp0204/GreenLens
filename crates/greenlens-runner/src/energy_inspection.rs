@@ -140,19 +140,7 @@ impl EnergyEvidenceQuery {
             Self::NavigatePair(q) => Ok(serde_json::to_value(crate::energy_navigation::pair(
                 root, &q.project, &q.a, &q.b, &q.request, q.anchor,
             )?)?),
-            Self::Compare(q) => {
-                let data = service::report_data(root, &q.project, &q.a, &q.b)?;
-                let presentation = data.presentation()?;
-                let typed_comparison = compare_thermal_inputs_v1(
-                    &data.baseline.model,
-                    &data.baseline.study,
-                    &data.proposed.model,
-                    &data.proposed.study,
-                )?;
-                Ok(
-                    json!({"data":data,"presentation":presentation,"typed_comparison":typed_comparison}),
-                )
-            }
+            Self::Compare(q) => service::inspect_comparison(root, &q.project, &q.a, &q.b),
             Self::Preflight(q) => Ok(serde_json::to_value(service::report_attachment_preflight(
                 root, &q.project, &q.a, &q.b,
             )?)?),
@@ -175,6 +163,24 @@ impl EnergyEvidenceQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compare_dispatch_keeps_missing_evidence_and_cancellation_as_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let request = json!({"command":"energy_compare","arguments":{
+            "path":root.path(), "project":service::example_document(), "a":"missing-a","b":"missing-b"
+        }});
+        let execute = |cancelled| {
+            serde_json::from_value::<EnergyEvidenceQuery>(request.clone())
+                .unwrap()
+                .execute(Arc::new(AtomicBool::new(cancelled)), |_| {})
+        };
+        assert!(execute(false)
+            .unwrap_err()
+            .to_string()
+            .contains("not retained"));
+        assert!(execute(true).unwrap_err().to_string().contains("cancelled"));
+    }
+
     #[test]
     fn query_surface_rejects_execution_and_unexpected_arguments() {
         assert!(serde_json::from_value::<EnergyEvidenceQuery>(

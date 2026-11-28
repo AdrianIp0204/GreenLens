@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { ViewportFrame } from '../viewport/ViewportFrame';
 import type { CameraState, ViewId } from '../viewport/types';
 import type { ReferenceReportView } from '../reference/types';
 import { THERMAL_VIEWS, type ThermalPresentation, type ThermalScene, type ThermalSceneObject } from './thermal-presentation';
@@ -7,7 +8,7 @@ import { ReferenceOverlay } from './ReferenceOverlay';
 import { referencePresentation, pointWithinSection, type ReferenceOverlayData, type ReferenceVertexId, type ReferenceSection } from './reference-presentation';
 
 type Camera=THREE.PerspectiveCamera|THREE.OrthographicCamera;
-type Renderer=Pick<THREE.WebGLRenderer,'domElement'|'setPixelRatio'|'setScissorTest'|'setSize'|'setViewport'|'setScissor'|'render'|'setAnimationLoop'|'dispose'>&{clippingPlanes?:THREE.Plane[]};
+type Renderer=Pick<THREE.WebGLRenderer,'domElement'|'setPixelRatio'|'setScissorTest'|'setSize'|'setViewport'|'setScissor'|'render'|'dispose'>&{clippingPlanes?:THREE.Plane[]};
 export type ThermalRendererFactory=()=>Renderer;
 type View={camera:Camera;controls:OrbitControls;element:HTMLDivElement;reportCamera:THREE.OrthographicCamera};
 type ViewRect={left:number;top:number;width:number;height:number;bottom:number};
@@ -31,6 +32,7 @@ export function objectVisible(object:ThermalSceneObject,display:ThermalPresentat
 export class ThermalViewport {
   private renderer:Renderer;private scene=new THREE.Scene();private frameBackground=new THREE.Scene();private group=new THREE.Group();private grid:THREE.GridHelper;
   private reference=new ReferenceOverlay();
+  private redraw=new ViewportFrame(()=>this.render());
   private views=new Map<ViewId,View>();private objects=new Map<string,THREE.Group>();private observer:ResizeObserver;
   private props:ThermalViewportProps;private identity='';private geometry='';private restoring=false;private disposers:(()=>void)[]=[];
   constructor(private host:HTMLDivElement,elements:Record<ViewId,HTMLDivElement>,props:ThermalViewportProps,factory:ThermalRendererFactory=()=>new THREE.WebGLRenderer({antialias:true})){
@@ -47,7 +49,7 @@ export class ThermalViewport {
       // pointer listener so orthographic and middle drags remain pan with Shift.
       const navigation=(e:PointerEvent)=>{const modified=e.shiftKey||e.ctrlKey||e.metaKey;controls.mouseButtons.MIDDLE=modified?THREE.MOUSE.ROTATE:THREE.MOUSE.PAN;controls.mouseButtons.RIGHT=id==='perspective'?THREE.MOUSE.ROTATE:modified?THREE.MOUSE.ROTATE:THREE.MOUSE.PAN;};
       element.addEventListener('pointerdown',navigation,true);
-      const changed=()=>{if(!this.restoring)this.saveCameras();};controls.addEventListener('change',changed);
+      const changed=()=>{this.redraw.request();if(!this.restoring)this.saveCameras();};controls.addEventListener('change',changed);
       this.views.set(id,{camera,controls,element,reportCamera:new THREE.OrthographicCamera()});
       let down:{x:number;y:number}|null=null;
       const press=(e:PointerEvent)=>{if(this.props.disabled)return;element.focus();this.props.onDisplay(p=>({...p,active_view:id}));down=e.button===0?{x:e.clientX,y:e.clientY}:null;};
@@ -57,7 +59,7 @@ export class ThermalViewport {
       element.addEventListener('pointerdown',press);element.addEventListener('pointerup',pick);element.addEventListener('pointercancel',cancel);element.addEventListener('lostpointercapture',cancel);element.addEventListener('keydown',keyboard);
       this.disposers.push(()=>{controls.removeEventListener('change',changed);controls.dispose();element.removeEventListener('pointerdown',navigation,true);element.removeEventListener('pointerdown',press);element.removeEventListener('pointerup',pick);element.removeEventListener('pointercancel',cancel);element.removeEventListener('lostpointercapture',cancel);element.removeEventListener('keydown',keyboard);});
     }
-    this.observer=new ResizeObserver(()=>this.resize());this.observer.observe(host);this.update(props);this.resize();this.renderer.setAnimationLoop(()=>this.render());
+    this.observer=new ResizeObserver(()=>this.resize());this.observer.observe(host);this.renderer.domElement.addEventListener('webglcontextrestored',this.redraw.request);this.update(props);this.resize();
   }
   cameraState(id:ViewId):CameraState {const v=this.views.get(id)!;return{position:v.camera.position.toArray() as [number,number,number],target:v.controls.target.toArray() as [number,number,number],up:v.camera.up.toArray() as [number,number,number],zoom:v.camera.zoom};}
   private fixedFrame(id:ViewId):ReferenceReportView|null {const frame=this.props.display.fixed_report_frame;return frame?.viewport===id?frame.definition:null;}
@@ -65,6 +67,7 @@ export class ThermalViewport {
   private viewSection(id:ViewId):ReferenceSection {const frame=this.fixedFrame(id);return frame?(frame.section??{axis:'off',offset_m:0,keep:'below'}):referencePresentation(this.props.display.reference,this.props.reference?.manifest.revision_sha256??'').section;}
   private saveCameras(){const cameras=Object.fromEntries(THERMAL_VIEWS.map(id=>[id,this.cameraState(id)]));this.props.onDisplay(p=>JSON.stringify(p.cameras)===JSON.stringify(cameras)?p:{...p,cameras});}
   update(props:ThermalViewportProps){
+    const layoutChanged=this.props.display.maximized_view!==props.display.maximized_view;
     this.props=props;const changedIdentity=this.identity!==props.identity;this.identity=props.identity;
     this.restoring=true;for(const [id,v] of this.views){v.controls.enabled=!props.disabled&&!this.fixedFrame(id);const c=props.display.cameras[id];if(c&&JSON.stringify(c)!==JSON.stringify(this.cameraState(id))){v.camera.position.fromArray(c.position);v.camera.up.fromArray(c.up);v.controls.target.fromArray(c.target);v.camera.zoom=c.zoom;v.camera.updateProjectionMatrix();v.controls.update();}const frame=this.fixedFrame(id);if(frame){const c=v.reportCamera,height=frame.vertical_span_m,width=height*frame.aspect_ratio;c.position.fromArray(frame.eye_m);c.up.fromArray(frame.up);c.lookAt(new THREE.Vector3(...frame.target_m));c.left=-width/2;c.right=width/2;c.top=height/2;c.bottom=-height/2;c.near=-1e10;c.far=1e10;c.zoom=1;c.updateProjectionMatrix();c.updateMatrixWorld();}}
     const geometry=props.scene?JSON.stringify([props.scene.model_sha256,props.scene.objects]):'';
@@ -73,15 +76,15 @@ export class ThermalViewport {
     const refDisplay=referencePresentation(props.display.reference,props.reference?.manifest.revision_sha256??'');this.group.visible=refDisplay.analytical_visible;this.reference.update(props.reference,refDisplay,props.referenceOccurrenceId??null);this.reference.updateMarkers(props.referenceVertices??[]);this.renderer.clippingPlanes=sectionPlanes(this.viewSection(props.display.active_view));
     this.grid.visible=props.display.grid;
     if(props.scene?.objects.length)for(const id of THERMAL_VIEWS)if(!props.display.cameras[id])this.fit(id,false,false);
-    this.restoring=false;if(props.scene?.objects.length&&(changedIdentity||Object.keys(props.display.cameras).length<4))this.saveCameras();this.resize();
+    this.restoring=false;if(props.scene?.objects.length&&(changedIdentity||Object.keys(props.display.cameras).length<4))this.saveCameras();if(layoutChanged)this.resize();else this.redraw.request();
   }
   fit(id:ViewId,selected=false,persist=true){
     if(this.fixedFrame(id)&&persist)return;
     const scene=this.props.scene,refDisplay=referencePresentation(this.props.display.reference,this.props.reference?.manifest.revision_sha256??''),referenceSelected=selected?this.props.referenceOccurrenceId:null;const selectedObject=scene?.objects.find(o=>o.id===this.props.display.selected);const points=refDisplay.analytical_visible&&!referenceSelected?(scene?.objects??[]).filter(o=>objectVisible(o,this.props.display,scene!.objects)&&(!selected||o.id===selectedObject?.id||selectedObject?.kind==='zone'&&o.zone_id===selectedObject.zone_id)).flatMap(o=>o.polygons_m.flat()):[];if(!selected||referenceSelected)points.push(...this.reference.fitPoints(refDisplay,referenceSelected??null));if(!points.length)return;
     const bounds=new THREE.Box3().setFromPoints(points.map(p=>new THREE.Vector3(...p))),center=bounds.getCenter(new THREE.Vector3()),radius=Math.max(1,bounds.getSize(new THREE.Vector3()).length()/2),v=this.views.get(id)!;
-    const wasRestoring=this.restoring;this.restoring=true;v.controls.target.copy(center);v.camera.position.copy(center).add(new THREE.Vector3().fromArray(directions[id]).normalize().multiplyScalar(radius*3.4));v.camera.up.set(...(id==='top'?[0,1,0]:[0,0,1]) as [number,number,number]);if(v.camera instanceof THREE.OrthographicCamera)v.camera.zoom=8/(radius*1.2);v.camera.lookAt(center);v.camera.updateProjectionMatrix();v.controls.update();this.restoring=wasRestoring;if(persist)this.saveCameras();
+    const wasRestoring=this.restoring;this.restoring=true;v.controls.target.copy(center);v.camera.position.copy(center).add(new THREE.Vector3().fromArray(directions[id]).normalize().multiplyScalar(radius*3.4));v.camera.up.set(...(id==='top'?[0,1,0]:[0,0,1]) as [number,number,number]);if(v.camera instanceof THREE.OrthographicCamera)v.camera.zoom=8/(radius*1.2);v.camera.lookAt(center);v.camera.updateProjectionMatrix();v.controls.update();this.restoring=wasRestoring;this.redraw.request();if(persist)this.saveCameras();
   }
-  private resize(){const rect=this.host.getBoundingClientRect();if(!rect.width||!rect.height)return;this.renderer.setSize(rect.width,rect.height,false);for(const {camera,element} of this.views.values()){const r=element.getBoundingClientRect();if(!r.width||!r.height)continue;const aspect=r.width/r.height;if(camera instanceof THREE.PerspectiveCamera)camera.aspect=aspect;else{camera.left=-8*aspect;camera.right=8*aspect;camera.top=8;camera.bottom=-8;}camera.updateProjectionMatrix();}}
+  private resize(){const rect=this.host.getBoundingClientRect();if(!rect.width||!rect.height)return;this.redraw.request();this.renderer.setSize(rect.width,rect.height,false);for(const {camera,element} of this.views.values()){const r=element.getBoundingClientRect();if(!r.width||!r.height)continue;const aspect=r.width/r.height;if(camera instanceof THREE.PerspectiveCamera)camera.aspect=aspect;else{camera.left=-8*aspect;camera.right=8*aspect;camera.top=8;camera.bottom=-8;}camera.updateProjectionMatrix();}}
   private render(){const bounds=this.host.getBoundingClientRect();for(const [id,v] of this.views){if(this.props.display.maximized_view&&this.props.display.maximized_view!==id)continue;const pane=v.element.getBoundingClientRect();if(!pane.width||!pane.height)continue;const frame=this.fixedFrame(id);if(frame){this.renderer.setViewport(pane.left-bounds.left,bounds.bottom-pane.bottom,pane.width,pane.height);this.renderer.setScissor(pane.left-bounds.left,bounds.bottom-pane.bottom,pane.width,pane.height);this.renderer.render(this.frameBackground,v.reportCamera);}const r=this.viewRect(id);this.renderer.setViewport(r.left-bounds.left,bounds.bottom-r.bottom,r.width,r.height);this.renderer.setScissor(r.left-bounds.left,bounds.bottom-r.bottom,r.width,r.height);this.renderer.clippingPlanes=sectionPlanes(this.viewSection(id));this.renderer.render(this.scene,frame?v.reportCamera:v.camera);}}
-  dispose(){this.renderer.setAnimationLoop(null);this.observer.disconnect();this.disposers.forEach(f=>f());this.reference.dispose();release(this.scene);this.renderer.dispose();this.renderer.domElement.remove();}
+  dispose(){this.redraw.dispose();this.renderer.domElement.removeEventListener('webglcontextrestored',this.redraw.request);this.observer.disconnect();this.disposers.forEach(f=>f());this.reference.dispose();release(this.scene);this.renderer.dispose();this.renderer.domElement.remove();}
 }

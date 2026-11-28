@@ -46,7 +46,7 @@ jobs:
           . ./scripts/dev-env.ps1
           cargo fetch --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw 'Locked dependency acquisition failed' }
-      - name: Frontend types, interaction regressions and production assets
+      - name: Frontend dependencies and interaction regressions
         working-directory: apps/desktop
         run: |
           npm ci
@@ -61,8 +61,6 @@ jobs:
           } finally { Pop-Location }
           npm test
           if ($LASTEXITCODE -ne 0) { throw 'Frontend tests failed' }
-          npm run build
-          if ($LASTEXITCODE -ne 0) { throw 'Frontend types/build failed' }
       - name: Pinned Radiance for required legacy cancellation regressions
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -164,6 +162,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Release CLI build failed' }
           Push-Location apps/desktop
           try {
+            # The standalone Tauri hook type-checks and builds dist for this package.
             npm run tauri -- build --ci
             if ($LASTEXITCODE -ne 0) { throw 'Desktop NSIS build failed' }
           } finally { Pop-Location }

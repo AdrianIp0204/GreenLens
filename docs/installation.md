@@ -1,12 +1,16 @@
 # Installation and launch
 
-The active **0.7.0 study revisions and report issuance continuation** is described in the [delivery guide](v0.7-delivery.md) and [acceptance ledger](v0.7-acceptance.md). It is not yet an accepted release; use the guide's identified artifact status rather than assuming a historical installer contains new work. The [v0.6 delivery guide](v0.6-delivery.md) preserves its candidate and outstanding requirements. Reference assets are separate from thermal inputs, and a lawful local GLB export is required for architectural intake.
+**Start with the [v0.8 evaluator guide](v0.8-usage.md)** for the Windows prerequisites, the original A/B example and a report issued by the installed preview. The CLI and desktop run locally. Inspecting retained results and PDFs requires neither a simulation engine nor a renderer.
+
+## Historical installation records
+
+The [v0.7 delivery guide](v0.7-delivery.md), [v0.7 acceptance ledger](v0.7-acceptance.md) and [v0.6 delivery guide](v0.6-delivery.md) describe their named candidates and outstanding requirements.
 
 For the historical **0.4.0 energy candidate**, retain its [delivery directory, installer/CLI commands and reviewed example outputs](v0.4-delivery.md) and [energy status](v0.4-energy-status.md). EnergyPlus and Typst/fonts are acquired separately with `scripts/install-energyplus.ps1` and `scripts/install-typst.ps1`; neither engine is bundled. Saved energy inspection needs no simulator, and PDF generation needs only the report renderer. Historical installation outcomes below describe their named versions; the v0.5 and v0.6 ledgers distinguish later observations.
 
 The historical v0.1 package was exercised on native Windows with no development server. Historical v0.2 package and interaction outcomes remain in [v0.2 native verification](v0.2-native-verification.md). Historical 0.3.0 adds climate studies whose scientific qualification remains failed; that bounded investigation is stopped. Consult [v0.3 native verification](v0.3-native-verification.md) and [release progress](progress.md) for its separate incomplete acceptance. The following clean-machine installation route is documented; a separate clean Windows installation has not been tested.
 
-## Windows users
+## Historical daylight installation and CLI example
 
 1. Use a supported x64 Windows installation with the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) and [Microsoft Visual C++ v14 x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Use the latest supported redistributable, at least as recent as the release's MSVC toolset. GreenLens uses the installed Evergreen WebView2 Runtime. Its installer does not silently acquire either Microsoft prerequisite. See [runtime requirements and observed imports](windows-runtime.md).
 2. Obtain the unsigned GreenLens per-user NSIS setup package from the project build/release artifacts. Signing and SmartScreen reputation are not claimed. The application installs for the current user.

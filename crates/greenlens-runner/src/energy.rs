@@ -672,32 +672,41 @@ mod selection_tests {
         assert!(validate_summary_binding(&run, &summary).is_err());
     }
     #[test]
-    fn restored_energy_inputs_find_newest_compatible_completion_independent_of_collection_order() {
-        let case = greenlens_core::energy::synthetic_energy_report()
-            .unwrap()
-            .baseline;
-        let mut design = EnergyDesign {
-            model: case.model.clone(),
-            study: Some(case.study.clone()),
-        };
-        let newer = selection_record(&case, "2026-01-03T00:00:00Z");
-        let expected = newer.id.clone();
-        let older = selection_record(&case, "2026-01-02T00:00:00Z");
-        let mut wrong = selection_record(&case, "2026-01-05T00:00:00Z");
+    fn automatic_defaults_track_b_cop_and_newest_matching_method_without_changing_history() {
+        use crate::energy_services::current_run_ids;
+        let data = greenlens_core::energy::synthetic_energy_report().unwrap();
+        let designs: BTreeMap<_, _> = [("A", &data.baseline), ("B", &data.proposed)]
+            .into_iter()
+            .map(|(alternative, case)| {
+                (
+                    alternative.to_owned(),
+                    EnergyDesign {
+                        model: case.model.clone(),
+                        study: Some(case.study.clone()),
+                    },
+                )
+            })
+            .collect();
+        let newer = selection_record(&data.baseline, "2026-01-03T00:00:00Z");
+        let older = selection_record(&data.baseline, "2026-01-02T00:00:00Z");
+        let mut wrong = selection_record(&data.baseline, "2026-01-05T00:00:00Z");
         wrong.method.recipe_sha256 = "f".repeat(64);
-        let records = vec![newer, wrong, older];
+        let mut b = selection_record(&data.proposed, "2026-01-04T00:00:00Z");
+        b.alternative_id = "B".into();
+        let only_a = BTreeMap::from([("A".into(), newer.id.clone())]);
+        let mut expected = only_a.clone();
+        expected.insert("B".into(), b.id.clone());
+        let records = vec![newer, wrong, b, older];
         let before = serde_json::to_vec(&records).unwrap();
-        assert_eq!(
-            current_result(&design, &records, "A").unwrap().unwrap().id,
-            expected
-        );
-        design.model.zones[0].gains.lighting_w_per_floor_m2 += 1.;
-        assert!(current_result(&design, &records, "A").unwrap().is_none());
-        design.model = case.model;
-        assert_eq!(
-            current_result(&design, &records, "A").unwrap().unwrap().id,
-            expected
-        );
+        assert_eq!(current_run_ids(&designs, &records).unwrap(), expected);
+        let mut edited = designs.clone();
+        edited.get_mut("B").unwrap().model.zones[0]
+            .cooling_system
+            .as_mut()
+            .unwrap()
+            .gross_rated_cop += 0.2;
+        assert_eq!(current_run_ids(&edited, &records).unwrap(), only_a);
+        assert_eq!(current_run_ids(&designs, &records).unwrap(), expected);
         assert_eq!(before, serde_json::to_vec(&records).unwrap());
     }
 }

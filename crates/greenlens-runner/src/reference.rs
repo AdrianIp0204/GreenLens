@@ -7,10 +7,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -107,13 +107,9 @@ fn read_manifest_checked(
     asset: &ReferenceAsset,
     checkpoint: &mut impl FnMut(u64) -> Result<()>,
 ) -> Result<ReferenceModel> {
-    checkpoint(0)?;
-    let path = regular_child(root, &format!("{}/reference.json", asset.path))?;
-    let bytes = read_evidence_bytes_checked(&path, MAX_MANIFEST_BYTES as u64, checkpoint)?;
-    ensure!(
-        bytes_hash(&bytes) == asset.manifest_sha256,
-        "Reference manifest was altered"
-    );
+    let bytes = bound_manifest_bytes(root, asset, checkpoint)?;
+    #[cfg(test)]
+    MANIFEST_PARSES.with(|count| count.set(count.get() + 1));
     let manifest: ReferenceModel = serde_json::from_slice(&bytes)?;
     validate_manifest(&manifest)?;
     ensure!(
@@ -124,6 +120,26 @@ fn read_manifest_checked(
     checkpoint(0)?;
     Ok(manifest)
 }
+
+#[cfg(test)]
+thread_local! {
+    static MANIFEST_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn bound_manifest_bytes(
+    root: &Path,
+    asset: &ReferenceAsset,
+    checkpoint: &mut impl FnMut(u64) -> Result<()>,
+) -> Result<Vec<u8>> {
+    checkpoint(0)?;
+    let path = regular_child(root, &format!("{}/reference.json", asset.path))?;
+    let bytes = read_evidence_bytes_checked(&path, MAX_MANIFEST_BYTES as u64, checkpoint)?;
+    ensure!(
+        bytes_hash(&bytes) == asset.manifest_sha256,
+        "Reference manifest was altered"
+    );
+    Ok(bytes)
+}
 pub fn read_chunk(
     root: &Path,
     asset: &ReferenceAsset,
@@ -133,6 +149,16 @@ pub fn read_chunk(
     let cancel = AtomicBool::new(false);
     let mut checkpoint = |_| verification_checkpoint(&cancel, started);
     let manifest = read_manifest_checked(root, asset, &mut checkpoint)?;
+    read_bound_chunk(root, asset, &manifest, index, &mut checkpoint)
+}
+
+fn read_bound_chunk(
+    root: &Path,
+    asset: &ReferenceAsset,
+    manifest: &ReferenceModel,
+    index: usize,
+    checkpoint: &mut impl FnMut(u64) -> Result<()>,
+) -> Result<Vec<ReferenceTriangle>> {
     let entry = manifest
         .chunks
         .get(index)
@@ -140,12 +166,156 @@ pub fn read_chunk(
     let bytes = read_evidence_bytes_checked(
         &regular_child(root, &format!("{}/{}", asset.path, entry.path))?,
         entry.byte_length as u64,
-        &mut checkpoint,
+        checkpoint,
     )?;
-    let triangles = decode_chunk(&manifest, index, &bytes)?;
+    let triangles = decode_chunk(manifest, index, &bytes)?;
     checkpoint(0)?;
     Ok(triangles)
 }
+// Only one overlay is active in the desktop document. A ticket owns the
+// validated project asset and exact parsed manifest until the last chunk.
+// Disk I/O never holds the slot lock, so replacing/closing can cancel a read.
+#[derive(Default)]
+pub struct ReferenceLoads {
+    active: Mutex<Option<LoadingReference>>,
+}
+
+struct LoadingReference {
+    id: String,
+    cancel: Arc<AtomicBool>,
+    reader: Option<BoundReferenceReader>,
+}
+
+struct BoundReferenceReader {
+    root: PathBuf,
+    asset: ReferenceAsset,
+    manifest: ReferenceModel,
+    next: usize,
+}
+
+impl BoundReferenceReader {
+    fn open(root: &Path, project: &Project, asset_id: &str, cancel: &AtomicBool) -> Result<Self> {
+        crate::validate_project(project)?;
+        let asset = asset(project, Some(asset_id))?;
+        let started = Instant::now();
+        let manifest = read_manifest_checked(root, asset, &mut |_| {
+            verification_checkpoint(cancel, started)
+        })?;
+        Ok(Self {
+            root: root.to_owned(),
+            asset: asset.clone(),
+            manifest,
+            next: 0,
+        })
+    }
+
+    fn chunk(&self, index: usize, cancel: &AtomicBool) -> Result<Vec<ReferenceTriangle>> {
+        ensure!(
+            index == self.next,
+            "Reference chunks must be requested in order"
+        );
+        let started = Instant::now();
+        let mut checkpoint = |_| verification_checkpoint(cancel, started);
+        // Check actual bytes even when size and timestamp haven't changed.
+        bound_manifest_bytes(&self.root, &self.asset, &mut checkpoint)?;
+        read_bound_chunk(
+            &self.root,
+            &self.asset,
+            &self.manifest,
+            index,
+            &mut checkpoint,
+        )
+    }
+}
+
+#[derive(Serialize)]
+pub struct ReferenceLoadStarted {
+    pub load_id: String,
+    pub manifest: ReferenceModel,
+}
+
+impl ReferenceLoads {
+    fn slot(&self) -> Result<std::sync::MutexGuard<'_, Option<LoadingReference>>> {
+        self.active
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Reference load state unavailable"))
+    }
+
+    pub fn begin(
+        &self,
+        root: &Path,
+        project: &Project,
+        asset_id: &str,
+    ) -> Result<ReferenceLoadStarted> {
+        let id = Uuid::new_v4().to_string();
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(previous) = self.slot()?.replace(LoadingReference {
+            id: id.clone(),
+            cancel: cancel.clone(),
+            reader: None,
+        }) {
+            previous.cancel.store(true, Ordering::Relaxed);
+        }
+        let opened = BoundReferenceReader::open(root, project, asset_id, &cancel);
+        let mut slot = self.slot()?;
+        let active = slot
+            .as_mut()
+            .filter(|load| load.id == id)
+            .context("Reference load was replaced or closed")?;
+        match opened {
+            Ok(reader) => {
+                let manifest = reader.manifest.clone();
+                active.reader = Some(reader);
+                Ok(ReferenceLoadStarted {
+                    load_id: id,
+                    manifest,
+                })
+            }
+            Err(error) => {
+                *slot = None;
+                Err(error)
+            }
+        }
+    }
+
+    pub fn chunk(&self, id: &str, index: usize) -> Result<Vec<ReferenceTriangle>> {
+        let (mut reader, cancel) = {
+            let mut slot = self.slot()?;
+            let load = slot
+                .as_mut()
+                .filter(|load| load.id == id)
+                .context("Reference load was replaced or closed")?;
+            (
+                load.reader
+                    .take()
+                    .context("A reference read is already in progress")?,
+                load.cancel.clone(),
+            )
+        };
+        let result = reader.chunk(index, &cancel);
+        let mut slot = self.slot()?;
+        let active = slot
+            .as_mut()
+            .filter(|load| load.id == id)
+            .context("Reference load was replaced or closed")?;
+        if result.is_ok() && index + 1 < reader.manifest.chunks.len() {
+            reader.next += 1;
+            active.reader = Some(reader);
+        } else {
+            *slot = None;
+        }
+        result
+    }
+
+    pub fn close(&self, id: &str) -> Result<()> {
+        let mut slot = self.slot()?;
+        if let Some(load) = slot.take_if(|load| load.id == id) {
+            load.cancel.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
 pub fn verify_asset(
     root: &Path,
     asset: &ReferenceAsset,
@@ -643,6 +813,102 @@ fn verify_import_candidate(
 #[cfg(test)]
 mod verification_budget_tests {
     use super::*;
+
+    #[test]
+    fn progressive_load_parses_once_for_sixteen_chunks_and_keeps_byte_fences() -> Result<()> {
+        const CHUNKS: usize = 16;
+        let parent = crate::local_root()?.join("verification/progressive-reference-tests");
+        fs::create_dir_all(&parent)?;
+        let directory = tempfile::tempdir_in(parent)?;
+        let root = directory.path();
+        let glb = crate::study_revisions::tests::source_glb(CHUNKS * TRIANGLES_PER_CHUNK);
+        let admitted = admit_glb(&glb, &ReferenceImportOptions::default(), |_| true)?;
+        assert_eq!(admitted.chunks.len(), CHUNKS);
+        let id = Uuid::new_v4().to_string();
+        let path = format!("references/{id}");
+        let folder = root.join(&path);
+        fs::create_dir_all(folder.join("geometry"))?;
+        let manifest_path = folder.join("reference.json");
+        write_json(&manifest_path, &admitted.manifest)?;
+        for (entry, bytes) in admitted.manifest.chunks.iter().zip(admitted.chunks) {
+            fs::write(folder.join(&entry.path), bytes)?;
+        }
+        let mut project = crate::energy_services::example_document();
+        project.schema_version = "0.6.0".into();
+        project.architecture = Some(ArchitecturalProject {
+            schema_version: "greenlens.architectural-project.v1".into(),
+            assets: vec![ReferenceAsset {
+                id: id.clone(),
+                path,
+                revision_sha256: admitted.manifest.revision_sha256,
+                manifest_sha256: evidence_file_hash(&manifest_path)?,
+                geometry_sha256: admitted.manifest.geometry_sha256,
+            }],
+            active_asset_id: id.clone(),
+            scope: None,
+            scope_history: None,
+        });
+        let selected = asset(&project, Some(&id))?;
+        MANIFEST_PARSES.set(0);
+        let manifest = read_manifest(root, selected)?;
+        for index in 0..manifest.chunks.len() {
+            assert_eq!(
+                read_chunk(root, selected, index)?.len(),
+                TRIANGLES_PER_CHUNK
+            );
+        }
+        assert_eq!(MANIFEST_PARSES.get(), 17);
+
+        let loads = ReferenceLoads::default();
+        MANIFEST_PARSES.set(0);
+        let opened = loads.begin(root, &project, &id)?;
+        assert_eq!(opened.manifest, manifest);
+        for index in 0..CHUNKS {
+            assert_eq!(
+                loads.chunk(&opened.load_id, index)?.len(),
+                TRIANGLES_PER_CHUNK
+            );
+        }
+        assert_eq!(MANIFEST_PARSES.get(), 1);
+        assert!(loads.slot()?.is_none());
+
+        let first = loads.begin(root, &project, &id)?;
+        loads.chunk(&first.load_id, 0)?;
+        let replacement = loads.begin(root, &project, &id)?;
+        assert!(loads.chunk(&first.load_id, 1).is_err());
+        loads.close(&first.load_id)?;
+        loads.chunk(&replacement.load_id, 0)?;
+        loads.close(&replacement.load_id)?;
+        assert!(loads.chunk(&replacement.load_id, 1).is_err());
+
+        let opened = loads.begin(root, &project, &id)?;
+        loads.chunk(&opened.load_id, 0)?;
+        let original = fs::read(&manifest_path)?;
+        let mut altered = original.clone();
+        *altered.last_mut().unwrap() = b' ';
+        fs::write(&manifest_path, altered)?;
+        assert!(loads
+            .chunk(&opened.load_id, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("manifest was altered"));
+        assert!(loads.slot()?.is_none());
+        fs::write(&manifest_path, original)?;
+
+        let opened = loads.begin(root, &project, &id)?;
+        loads.chunk(&opened.load_id, 0)?;
+        let chunk_path = folder.join(&manifest.chunks[1].path);
+        let mut altered = fs::read(&chunk_path)?;
+        altered[24] ^= 1;
+        fs::write(chunk_path, altered)?;
+        assert!(loads
+            .chunk(&opened.load_id, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("size/hash differs"));
+        assert!(loads.slot()?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn standalone_verification_enforces_its_deadline_without_an_open_snapshot() {

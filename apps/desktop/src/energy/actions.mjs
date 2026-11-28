@@ -3,8 +3,8 @@ export function energyShortcut(event) {
   if (event.altKey || !(event.ctrlKey || event.metaKey)) return null;
   return {n:'new',o:'open',s:event.shiftKey?'save_as':'save',z:event.shiftKey?'redo':'undo',y:'redo'}[event.key.toLowerCase()] ?? null;
 }
-export function selectedEnergyRun(runs, explicit, defaults, alternative) {
-  const id=explicit || defaults?.[alternative] || '';
+export function selectedEnergyRun(runs, selection, defaults, alternative) {
+  const id=selection===undefined ? defaults?.[alternative] : selection;
   return runs.some(r=>r.id===id && r.alternative_id===alternative)?id:'';
 }
 export function energyRowStart(text, intervalCount) {

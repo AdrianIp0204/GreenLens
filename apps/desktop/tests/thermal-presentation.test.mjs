@@ -7,6 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
 import {transformWithOxc} from 'vite';
+import { frameClock } from './frame-clock.mjs';
 const dom=new JSDOM('<div id="root"></div>',{url:'https://greenlens.local/'});
 for(const name of ['window','document','HTMLElement','HTMLInputElement','Event','MouseEvent','KeyboardEvent','WheelEvent'])globalThis[name]=dom.window[name];
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;globalThis.devicePixelRatio=1;
@@ -28,7 +29,9 @@ const {objectVisible}=await import(await moduleUrl(path.join(src,'ThermalViewpor
 const scene={schema_version:'greenlens.thermal-scene.v1',model_sha256:'synthetic-scene',coordinates:'world ENU metres',objects:[{id:'zone:z',label:'Office',kind:'zone',zone_id:'z',storey:1,polygons_m:[]},{id:'surface:s',label:'South',kind:'surface',zone_id:'z',storey:1,polygons_m:[[[0,0,0],[8,0,0],[8,0,3],[0,0,3]]]},{id:'window:w',label:'Glazing',kind:'window',zone_id:'z',storey:1,polygons_m:[[[1,-.01,1],[3,-.01,1],[3,-.01,2],[1,-.01,2]]]}]};
 const original=JSON.stringify(scene);let root,controller,design='A',show=true,selected=null,lockCalls=[],rendererCount=0,disposeCount=0,commands=null,registrations=[],shownScene=scene;
 const registerCommands=value=>{commands=value;registrations.push(value);};
-function renderer(){rendererCount++;return{domElement:document.createElement('canvas'),setPixelRatio(){},setScissorTest(){},setSize(){},setViewport(){},setScissor(){},render(){},setAnimationLoop(){},dispose(){disposeCount++;}};}
+const clock=frameClock(window);
+let drawCount=0;
+function renderer(){rendererCount++;return{domElement:document.createElement('canvas'),setPixelRatio(){},setScissorTest(){},setSize(){},setViewport(){},setScissor(){},render(){drawCount++;},dispose(){disposeCount++;}};}
 function Harness(){controller=useThermalPresentation('camera-project',design);return show?React.createElement(React.Fragment,null,React.createElement(View,{scene:shownScene,presentation:controller,locks:[],disabled:false,onSelect:o=>{selected=o;},onLocks:async ids=>lockCalls.push(ids),rendererFactory:renderer,onCommandsReady:registerCommands}),React.createElement(InspectorResizer,{presentation:controller})):null;}
 async function draw(){await act(()=>root.render(React.createElement(Harness)));}
 async function setup({clear=true}={}){if(root)await act(()=>root.unmount());if(clear)window.localStorage.clear();design='A';show=true;selected=null;lockCalls=[];shownScene=scene;root=createRoot(document.getElementById('root'));await draw();}
@@ -36,6 +39,24 @@ const button=text=>[...document.querySelectorAll('button')].find(b=>b.textConten
 async function click(target){assert.ok(target);await act(()=>target.dispatchEvent(new MouseEvent('click',{bubbles:true})));}
 const pane=id=>document.querySelector(`[aria-label="${id} thermal view"]`);
 const snapshot=()=>structuredClone(controller.value.cameras);
+test('thermal four-pane redraw scheduling', async () => {
+  await setup();
+  const initial=drawCount;
+  clock.tick();
+  assert.equal(drawCount-initial,4);
+  const settled=drawCount;
+  for(let i=0;i<60;i++)clock.tick();
+  assert.equal(drawCount,settled);
+  await click(document.querySelector('[aria-label="Maximize Front view"]'));
+  for(const key of ['ArrowRight','+'])await act(()=>pane('Front').dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true})));
+  assert.equal(clock.pending,1);
+  clock.tick();
+  assert.equal(drawCount-settled,1,'maximized Front draws once after pan and zoom');
+  await click(button('Four views'));
+  show=false;await draw();
+  clock.tick();
+  assert.equal(drawCount-settled,1,'unmount cancels the scheduled four-pane draw');
+});
 function near(a,b){assert.equal(a.length,b.length);a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-9,`${v} vs ${b[i]}`));}
 function sameCameras(a,b){for(const id of ['top','front','right','perspective']){near(a[id].position,b[id].position);near(a[id].target,b[id].target);near(a[id].up,b[id].up);assert.ok(Math.abs(a[id].zoom-b[id].zoom)<1e-9);}}
 test('real four-view component retains independent cameras across unmount, design return and cold local recovery',async()=>{

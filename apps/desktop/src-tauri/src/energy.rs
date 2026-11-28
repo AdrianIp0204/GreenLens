@@ -597,18 +597,7 @@ pub(crate) async fn energy_compare(
     a: String,
     b: String,
 ) -> CommandResult<Value> {
-    blocking(move || {
-        let data = service::report_data(Path::new(&path), &project, &a, &b)?;
-        let presentation = data.presentation()?;
-        let typed_comparison = compare_thermal_inputs_v1(
-            &data.baseline.model,
-            &data.baseline.study,
-            &data.proposed.model,
-            &data.proposed.study,
-        )?;
-        Ok(json!({"data":data,"presentation":presentation,"typed_comparison":typed_comparison}))
-    })
-    .await
+    blocking(move || service::inspect_comparison(Path::new(&path), &project, &a, &b)).await
 }
 #[tauri::command]
 pub(crate) async fn energy_report_preflight(

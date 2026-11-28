@@ -338,6 +338,60 @@ pub fn report_data(
     a_id: &str,
     b_id: &str,
 ) -> Result<EnergyReportData> {
+    let (a, b) = selected_pair(root, project, a_id, b_id)?;
+    match compare_runs(root, project, &a, &b)? {
+        Comparison::Ready(data) => Ok(*data),
+        Comparison::Incompatible(reason) => anyhow::bail!(reason),
+    }
+}
+
+enum Comparison {
+    Ready(Box<EnergyReportData>),
+    Incompatible(&'static str),
+}
+
+/// Both desktop entry points use the same verified comparison and bindings.
+/// An ineligible pair is a displayable outcome only after both runs pass the reader.
+pub fn inspect_comparison(
+    root: &Path,
+    project: &Project,
+    a_id: &str,
+    b_id: &str,
+) -> Result<serde_json::Value> {
+    let (a, b) = selected_pair(root, project, a_id, b_id)?;
+    match compare_runs(root, project, &a, &b)? {
+        Comparison::Incompatible(reason) => {
+            let assessed = |run: &EnergyRunRecord| -> Result<serde_json::Value> {
+                Ok(serde_json::json!({
+                    "run_id": run.id, "record_sha256": canonical_hash(run)?,
+                    "assessment": assessment(project, run)?,
+                }))
+            };
+            Ok(serde_json::json!({"incompatible": {
+                "reason": reason, "baseline": assessed(&a)?, "proposed": assessed(&b)?,
+            }}))
+        }
+        Comparison::Ready(data) => {
+            let presentation = data.presentation()?;
+            let typed_comparison = compare_thermal_inputs_v1(
+                &data.baseline.model,
+                &data.baseline.study,
+                &data.proposed.model,
+                &data.proposed.study,
+            )?;
+            Ok(
+                serde_json::json!({ "data": data, "presentation": presentation, "typed_comparison": typed_comparison }),
+            )
+        }
+    }
+}
+
+fn selected_pair(
+    root: &Path,
+    project: &Project,
+    a_id: &str,
+    b_id: &str,
+) -> Result<(EnergyRunRecord, EnergyRunRecord)> {
     crate::validate_project(project)?;
     let a = selected_run(root, project, a_id)?;
     let b = selected_run(root, project, b_id)?;
@@ -345,15 +399,26 @@ pub fn report_data(
         a.alternative_id == "A" && b.alternative_id == "B",
         "Select baseline A and proposed B snapshots explicitly"
     );
-    ensure!(
-        a.method == b.method && a.ledger == b.ledger,
-        "Comparison requires matching complete engine/method/numerical and meter identities"
-    );
+    Ok((a, b))
+}
+
+fn compare_runs(
+    root: &Path,
+    project: &Project,
+    a: &EnergyRunRecord,
+    b: &EnergyRunRecord,
+) -> Result<Comparison> {
+    if a.method != b.method || a.ledger != b.ledger {
+        return Ok(Comparison::Incompatible(
+            "Comparison requires matching complete engine/method/numerical and meter identities",
+        ));
+    }
     let input_relation = compare_energy_inputs(&a.model, &a.study, &b.model, &b.study)?;
-    ensure!(
-        input_relation.comparable_geometry_weather_calendar,
-        "Comparison requires matching weather, calendar, zone geometry, area and timestep"
-    );
+    if !input_relation.comparable_geometry_weather_calendar {
+        return Ok(Comparison::Incompatible(
+            "Comparison requires matching weather, calendar, zone geometry, area and timestep",
+        ));
+    }
     let extension = project.energy.as_ref().context("Energy project missing")?;
     let comparison = compare_energy_totals(
         &a.totals,
@@ -366,9 +431,9 @@ pub fn report_data(
                 "Missing: no independent lighting-service equivalence evidence was supplied.".into()
             }),
     )?;
-    let data = EnergyReportData { schema_version: ENERGY_REPORT_SCHEMA.into(), id: format!("report_{}", &canonical_hash(&(a_id,b_id,&extension.carbon_factor,&extension.lighting_service_evidence))?[..16]), title: format!("{} — building-energy assessment", project.name), revision: "1".into(), scope: "Fixed rectangular thermal zones; annual explicit air-cooled single-speed DX cooling with supply fans and separately modeled balanced ventilation/exhaust; local standard time.".into(), baseline: case_from_run(root,project,&a,"Baseline",extension)?, proposed: case_from_run(root,project,&b,"Proposed",extension)?, comparison, assets: vec![], evidence: crate::energy_attachments::report_evidence(extension,&a.validated.model_input_sha256,&b.validated.model_input_sha256), limitations: vec!["No heating, DHW, lifts, gas, PV or central plant is modeled; unsupported systems are not zero-valued measured contributions. Heating/lower-temperature service hours are not evaluated because no lower service threshold is defined.".into(), "Gross floor area is the EUI denominator. Peak contributions are simultaneous at each case's own facility peak, which may occur at different times.".into(), "Simulation evidence is not criterion evaluation or certification; daylight qualification is independent and remains unchanged.".into()] };
+    let data = EnergyReportData { schema_version: ENERGY_REPORT_SCHEMA.into(), id: format!("report_{}", &canonical_hash(&(&a.id,&b.id,&extension.carbon_factor,&extension.lighting_service_evidence))?[..16]), title: format!("{} — building-energy assessment", project.name), revision: "1".into(), scope: "Fixed rectangular thermal zones; annual explicit air-cooled single-speed DX cooling with supply fans and separately modeled balanced ventilation/exhaust; local standard time.".into(), baseline: case_from_run(root,project,a,"Baseline",extension)?, proposed: case_from_run(root,project,b,"Proposed",extension)?, comparison, assets: vec![], evidence: crate::energy_attachments::report_evidence(extension,&a.validated.model_input_sha256,&b.validated.model_input_sha256), limitations: vec!["No heating, DHW, lifts, gas, PV or central plant is modeled; unsupported systems are not zero-valued measured contributions. Heating/lower-temperature service hours are not evaluated because no lower service threshold is defined.".into(), "Gross floor area is the EUI denominator. Peak contributions are simultaneous at each case's own facility peak, which may occur at different times.".into(), "Simulation evidence is not criterion evaluation or certification; daylight qualification is independent and remains unchanged.".into()] };
     data.validate()?;
-    Ok(data)
+    Ok(Comparison::Ready(Box::new(data)))
 }
 
 pub fn assessments(
@@ -390,6 +455,10 @@ pub fn report_case(root: &Path, project: &Project, run_id: &str) -> Result<Energ
     };
     case_from_run(root, project, &run, label, extension)
 }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CASE_ASSEMBLIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 fn case_from_run(
     root: &Path,
     project: &Project,
@@ -397,6 +466,8 @@ fn case_from_run(
     label: &str,
     extension: &EnergyProject,
 ) -> Result<EnergyReportCase> {
+    #[cfg(test)]
+    CASE_ASSEMBLIES.set(CASE_ASSEMBLIES.get() + 1);
     let (_, weather) = energy_weather::open(&root.join("runs").join(&run.id).join("weather"))?;
     Ok(EnergyReportCase {
             id: run.alternative_id.clone(), label: label.into(), model_id: format!("model_{}", run.alternative_id), model: run.model.clone(), study: run.study.clone(),
@@ -649,17 +720,16 @@ pub fn default_run_ids(root: &Path, project: &Project) -> Result<BTreeMap<String
         .iter()
         .map(|s| read_result_metadata(root, s))
         .collect::<Result<Vec<_>>>()?;
+    current_run_ids(&extension.designs, &records)
+}
+
+pub(crate) fn current_run_ids(
+    designs: &BTreeMap<String, EnergyDesign>,
+    records: &[EnergyRunRecord],
+) -> Result<BTreeMap<String, String>> {
     let mut selected = BTreeMap::new();
-    for (id, design) in &extension.designs {
-        let run = current_result(design, &records, id)?.or_else(|| {
-            records
-                .iter()
-                .filter(|r| &r.alternative_id == id)
-                .max_by_key(|r| {
-                    chrono::DateTime::parse_from_rfc3339(&r.provenance.finished_utc).ok()
-                })
-        });
-        if let Some(run) = run {
+    for (id, design) in designs {
+        if let Some(run) = current_result(design, records, id)? {
             selected.insert(id.clone(), run.id.clone());
         }
     }

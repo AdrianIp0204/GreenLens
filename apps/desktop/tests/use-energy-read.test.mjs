@@ -168,32 +168,79 @@ test('a late cancelled product reservation cannot launch product verification or
 
 const referenceProject=()=>({id:'original',energy:{designs:{},workbench:{calendars:{}}},architecture:{active_asset_id:'reference-1',assets:[{id:'reference-1',revision_sha256:'1'.repeat(64)}],scope:{mappings:[]}}});
 const manifest=()=>({revision_sha256:'1'.repeat(64),bounds:{min_m:[0,0,0],max_m:[1,1,1]},chunks:[{path:'chunk.json'}]});
+const opened=()=>({load_id:'synthetic-load',manifest:manifest()});
 const assessment=()=>({schema_version:'greenlens.architectural-scope-assessment.v1',scope_sha256:'2'.repeat(64),report_binding_sha256:'3'.repeat(64),relationship:'current',stale_reasons:[]});
 
 test('actual reference and energy hooks share one lane for manifest, context, assessment, evidence and each chunk',async()=>{
   await setup();composed=true;args={...args,project:referenceProject()};
-  const gates=Object.fromEntries(['reference_manifest','reference_scope_context','reference_scope_assess','energy','reference_chunk'].map(name=>[name,deferred()]));let active=0,peak=0;
-  const native=name=>{active++;peak=Math.max(peak,active);return gates[name].promise.finally(()=>active--);};direct=c=>native(c);inspect=()=>native('energy');
-  await draw();assert.deepEqual(calls.map(([c])=>c),['reference_manifest']);assert.equal(requests().length,0);
-  await act(()=>gates.reference_manifest.resolve(manifest()));assert.deepEqual(calls.map(([c])=>c),['reference_manifest','reference_scope_context']);
+  const gates=Object.fromEntries(['reference_load_begin','reference_scope_context','reference_scope_assess','energy','reference_load_chunk'].map(name=>[name,deferred()]));let active=0,peak=0;
+  const native=name=>{active++;peak=Math.max(peak,active);return gates[name].promise.finally(()=>active--);};direct=c=>c==='reference_load_close'?undefined:native(c);inspect=()=>native('energy');
+  await draw();assert.deepEqual(calls.map(([c])=>c),['reference_load_begin']);assert.equal(requests().length,0);
+  await act(()=>gates.reference_load_begin.resolve(opened()));assert.deepEqual(calls.map(([c])=>c),['reference_load_begin','reference_scope_context']);
   await act(()=>gates.reference_scope_context.resolve({designs:{}}));assert.equal(calls.at(-1)[0],'reference_scope_assess');
   await act(()=>gates.reference_scope_assess.resolve(assessment()));assert.equal(requests().length,1);assert.equal(calls.at(-1)[0],'inspect_energy_evidence');
-  await act(()=>gates.energy.resolve({ready:true}));assert.equal(calls.at(-1)[0],'reference_chunk');
-  await act(()=>gates.reference_chunk.resolve([{occurrence_index:0,material_index:null,vertices_m:[[0,0,0],[1,0,0],[0,1,0]]}]));
+  await act(()=>gates.energy.resolve({ready:true}));assert.equal(calls.at(-1)[0],'reference_load_chunk');
+  await act(()=>gates.reference_load_chunk.resolve([{occurrence_index:0,material_index:null,vertices_m:[[0,0,0],[1,0,0],[0,1,0]]}]));
   assert.equal(peak,1);assert.equal(active,0);assert.equal(referenceRead.overlay.loading,false);assert.equal(referenceRead.overlay.chunks.length,1);assert.deepEqual(read.value,{ready:true});
-  for(const [c,a] of calls){if(c.startsWith('reference_'))assert.strictEqual(a.project,args.project);}
+  for(const [c,a] of calls){if(['reference_load_begin','reference_scope_context','reference_scope_assess'].includes(c))assert.strictEqual(a.project,args.project);}
+  assert.deepEqual(calls.filter(([c])=>['reference_load_chunk','reference_load_close'].includes(c)),[
+    ['reference_load_chunk',{loadId:'synthetic-load',index:0}],
+    ['reference_load_close',{loadId:'synthetic-load'}],
+  ]);
 });
 
 test('unmount while queued cancels energy before ticket reservation and reference before transport',async()=>{
-  await setup();composed=true;args={...args,project:referenceProject()};const manifestGate=deferred();direct=c=>{assert.equal(c,'reference_manifest');return manifestGate.promise;};
-  await draw();assert.deepEqual(calls.map(([c])=>c),['reference_manifest']);await act(()=>root.unmount());root=null;
-  await act(()=>manifestGate.resolve(manifest()));assert.deepEqual(calls.map(([c])=>c),['reference_manifest']);assert.equal(requests().length,0);assert.deepEqual(cancellations(),[]);
+  await setup();composed=true;args={...args,project:referenceProject()};const manifestGate=deferred();direct=c=>{if(c==='reference_load_close')return;assert.equal(c,'reference_load_begin');return manifestGate.promise;};
+  await draw();assert.deepEqual(calls.map(([c])=>c),['reference_load_begin']);await act(()=>root.unmount());root=null;
+  await act(()=>manifestGate.resolve(opened()));assert.deepEqual(calls.map(([c])=>c),['reference_load_begin','reference_load_close']);assert.equal(requests().length,0);assert.deepEqual(cancellations(),[]);
 });
 
 test('queued energy cancellation reserves no ticket while the reference request still owns the lane',async()=>{
-  await setup();composed=true;args={...args,project:referenceProject()};const manifestGate=deferred();direct=c=>c==='reference_manifest'?manifestGate.promise:Promise.resolve(c==='reference_scope_assess'?assessment():c==='reference_chunk'?[]:{designs:{}});
+  await setup();composed=true;args={...args,project:referenceProject()};const manifestGate=deferred();direct=c=>c==='reference_load_begin'?manifestGate.promise:Promise.resolve(c==='reference_scope_assess'?assessment():c==='reference_load_chunk'?[]:{designs:{}});
   await draw();await clickCancel();assert.equal(calls.some(([c])=>c==='prepare_evidence_inspection'),false);assert.match(read.error,/cancelled/);
-  await act(()=>manifestGate.resolve(manifest()));assert.equal(requests().length,0);assert.equal(calls.some(([c])=>c==='prepare_evidence_inspection'),false);assert.equal(read.value,null);
+  await act(()=>manifestGate.resolve(opened()));assert.equal(requests().length,0);assert.equal(calls.some(([c])=>c==='prepare_evidence_inspection'),false);assert.equal(read.value,null);
+});
+
+test('replacing the active reference during a chunk read closes the old load and drops its late reply',async()=>{
+  await setup();composed=true;command=null;args={...args,project:referenceProject()};
+  const late=deferred(),chunk=[{occurrence_index:0,material_index:null,vertices_m:[[0,0,0],[1,0,0],[0,1,0]]}];
+  direct=(c,a)=>{
+    if(c==='reference_load_begin')return {load_id:a.assetId,manifest:manifest()};
+    if(c==='reference_load_chunk')return a.loadId==='reference-1'?late.promise:chunk;
+    if(c==='reference_load_close')return;
+    if(c==='reference_scope_context')return {designs:{}};
+    if(c==='reference_scope_assess')return assessment();
+    throw Error(c);
+  };
+  await draw();assert.equal(referenceRead.overlay.assetId,'reference-1');assert.equal(referenceRead.overlay.loading,true);
+  const next=referenceProject();next.architecture.active_asset_id='replacement';next.architecture.assets[0].id='replacement';
+  args={...args,project:next};await draw();
+  assert.equal(referenceRead.overlay,null);
+  assert.deepEqual(calls.filter(([c])=>c==='reference_load_close'),[['reference_load_close',{loadId:'reference-1'}]]);
+  await act(()=>late.resolve([{...chunk[0],occurrence_index:5}]));
+  assert.equal(referenceRead.overlay.assetId,'replacement');assert.equal(referenceRead.overlay.loading,false);
+  assert.deepEqual([...referenceRead.overlay.chunks[0].occurrences],[0]);
+  assert.deepEqual(calls.filter(([c])=>c==='reference_load_close').map(([,a])=>a.loadId),['reference-1','replacement']);
+});
+
+test('chunk error removes the partial display, closes the load and stops reading',async()=>{
+  await setup();composed=true;command=null;args={...args,project:referenceProject()};
+  const late=deferred(),base=manifest();
+  direct=(c,a)=>{
+    if(c==='reference_load_begin')return {load_id:'bad-load',manifest:{...base,chunks:Array(3).fill(base.chunks[0])}};
+    if(c==='reference_load_chunk')return a.index===0?[]:late.promise;
+    if(c==='reference_load_close')return;
+    if(c==='reference_scope_context')return {designs:{}};
+    if(c==='reference_scope_assess')return assessment();
+    throw Error(c);
+  };
+  await draw();
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+  assert.equal(referenceRead.overlay.chunks.length,1);
+  await act(()=>late.reject(Error('Reference chunk integrity mismatch')));
+  assert.equal(referenceRead.overlay,null);assert.match(referenceRead.error,/integrity mismatch/);
+  assert.deepEqual(calls.filter(([c])=>c==='reference_load_chunk').map(([,a])=>a.index),[0,1]);
+  assert.deepEqual(calls.filter(([c])=>c==='reference_load_close'),[['reference_load_close',{loadId:'bad-load'}]]);
 });
 
 test.after(async()=>{if(root)await act(()=>root.unmount());dom.window.close();});

@@ -656,11 +656,15 @@ pub fn run() {
         .manage(Application::default())
         .manage(energy::ReportControl::default())
         .manage(project_intake::IntakeControl::default())
+        .manage(greenlens_runner::reference::ReferenceLoads::default())
         .manage(evidence_inspection::EvidenceControl::default())
         .invoke_handler(tauri::generate_handler![
             reference::dialog_open_reference_glb,
             reference::reference_manifest,
             reference::reference_chunk,
+            reference::reference_load_begin,
+            reference::reference_load_chunk,
+            reference::reference_load_close,
             reference::reference_measure,
             reference::reference_scope_context,
             reference::reference_scope_assess,

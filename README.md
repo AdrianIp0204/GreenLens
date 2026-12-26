@@ -1,30 +1,49 @@
 # GreenLens
 
-GreenLens is a Windows preview for comparing the energy use of two small building designs. It keeps the inputs and results on your computer. You can also inspect earlier Radiance daylight studies.
+GreenLens is a Windows desktop application for comparing the energy use of small buildings. It keeps the models, simulation inputs and results together on your machine. The current preview uses EnergyPlus for thermal simulations and retains earlier Radiance daylight studies.
 
-## What happens when you edit just one design?
+## A four-zone building with and without shading
 
-Suppose you compare a baseline **A** with a proposal **B**, then change B's cooling efficiency. A's result is still current. The old savings figure belongs to a different pair of designs.
+In the [recorded study](docs/evidence/v0.8/f2197f3-vd2-outcome.md), the only design change was a 0.60 m overhang on one south-facing window.
 
-[My AI-assisted change to Compare](https://github.com/AdrianIp0204/GreenLens/pull/1) makes **Automatic** select only runs that match the current inputs and method. In the [interface test](apps/desktop/tests/energy-comparison.test.mjs#L105-L117), B's coefficient of performance changes from 3 to 4. A stays visible, B shows **No current B snapshot matches** and the savings disappear. You can still select an older run explicitly. Undo the edit in Automatic mode and the original comparison returns.
+| Simulated result | Baseline A | With overhang B |
+| --- | ---: | ---: |
+| Annual electricity | 16,307.09 kWh | 16,304.93 kWh |
+| Peak demand | 5.5161 kW | 5.5117 kW |
 
-### Run the example
+The peak fell by about 4.4 W. A report showing the difference in kilowatts to two decimal places displays **0.00 kW**. The record includes the full values so you can check the rounding.
 
-With **Node.js 24** and **npm**, start in the root of a fresh checkout. The dependency download needs internet access.
+The study used synthetic weather and equipment assumptions. Design B remains unassessed. These small differences don't establish a real-world saving.
+
+The [v0.8 guide](docs/v0.8-usage.md) covers the four-zone example and report viewer. The installed application at `f2197f3` used retained annual simulations at ten-minute intervals and five-minute sensitivity runs. Regenerating the report from the same inputs reproduced all 34 files. The public record documents the results. The installer, issued project and PDFs are separate local files.
+
+## Run the interface tests
+
+From a fresh checkout with **Node.js 24** and **npm**, run these commands in PowerShell. Only the dependency download needs internet access. Both examples run without a desktop installation or EnergyPlus.
 
 ```powershell
 cd apps/desktop
 npm ci --ignore-scripts --no-audit --no-fund
 node --test tests/energy-comparison.test.mjs
+node --test --test-name-pattern="progressive reference load" tests/reference-view.test.mjs
 ```
 
-Expect **5 tests to pass**, including the one beginning `reopening Compare after a B edit`. The tests exercise the real Compare panel with synthetic replies from the calculation service. They need no desktop installation or EnergyPlus and do not measure a building's performance.
+### Keeping comparisons current
 
-## Inspect a recorded study
+The first `node` command runs **five tests** against the Compare panel with synthetic responses from the calculation service. In [one case](apps/desktop/tests/energy-comparison.test.mjs#L105-L117), the proposed cooling system's coefficient of performance changes from 3 to 4. The old result for B still exists, but comparing it with A would show savings for the wrong design.
 
-The [v0.8 evaluator guide](docs/v0.8-usage.md) describes a four-zone example. In the [recorded study](docs/evidence/v0.8/f2197f3-vd2-outcome.md), B adds a 0.60 m overhang to one south-facing window. The simulated peak demand falls by about **0.0044 kW**. At two decimal places that reads **0.00 kW**. The record keeps the full values so you can check the rounding.
+In **Automatic** mode, GreenLens [matches results to the current inputs and method](crates/greenlens-runner/src/energy.rs#L675-L710). The panel keeps A visible, shows **No current B snapshot matches** and hides the savings. Select an older run explicitly to inspect it, or undo the edit to restore the pair.
 
-The installed application at `f2197f3` used retained annual simulations at ten-minute intervals and five-minute sensitivity runs. The record lists 34 reproduced products. The installer, issued project and PDFs are separate local artefacts. The synthetic study provides no guarantee of savings in a real building.
+### Loading geometry once
+
+The second `node` command runs **one test** on a [model with 16 chunks of 8,192 triangles](apps/desktop/tests/reference-view.test.mjs#L121-L140). The viewer used to index the first chunk 16 times, the second 15 times, and so on. With the display settings held constant, [the updated viewer](https://github.com/AdrianIp0204/GreenLens/pull/1) indexes only the incoming chunk.
+
+| Work during a progressive load | [Before](https://github.com/AdrianIp0204/GreenLens/blob/e59029d0edc54d893d205883d555ace2699d107f/apps/desktop/src/energy/ReferenceOverlay.ts) | [After](apps/desktop/src/energy/ReferenceOverlay.ts) |
+| --- | ---: | ---: |
+| Index assignments | 136 | 16 |
+| Triangles indexed, including repeats | 1,114,112 | 131,072 |
+
+The test counts calls to Three.js `setIndex`. It doesn't measure frame rate or GPU performance.
 
 ## Current limits
 
@@ -101,5 +120,9 @@ Static mode has a prescribed exterior illuminance and no date, weather sequence 
 Neutral equivalent glass, diffuse surfaces, fixed shading and simplified geometry limit interpretation. A metric is not a criterion evaluation, and a criterion evaluation is not certification. Same-engine replay verifies integration; analytical fixtures test limited behaviors rather than arbitrary building accuracy. Read the current [scientific method](docs/v0.3-scientific-method.md) and its unresolved numerical evidence before interpreting provisional climate results.
 
 Read the [v0.3 specification](docs/v0.3-spec.md), [v0.2 workspace specification](docs/v0.2-spec.md), [historical v0.1 scientific contract](docs/v0.1-spec.md), [architecture](docs/architecture.md), [model contract](docs/model-contract.md), [engine feasibility](docs/engine-feasibility.md) and [excluded roadmap](docs/roadmap.md).
+
+## Credits and licence
+
+[Comparison and viewer changes](https://github.com/AdrianIp0204/GreenLens/pull/1) by Adrian Ip with AI coding assistance.
 
 Original code is licensed under Apache-2.0. Third-party components retain their own licenses; see `LICENSE`, `NOTICE`, `dependencies` and `third-party`.

@@ -1,12 +1,36 @@
 # GreenLens
 
-GreenLens is a local-first Windows preview for comparing small-building energy designs and inspecting the evidence behind each result. It also retains earlier Radiance daylight studies.
+GreenLens is a Windows preview for comparing the energy use of two small building designs. It keeps the inputs and results on your computer. You can also inspect earlier Radiance daylight studies.
 
-**Start with the [v0.8 evaluator guide](docs/v0.8-usage.md).** Open the original four-zone A/B example to inspect its inputs, or read the [issued design report record](docs/evidence/v0.8/f2197f3-vd2-outcome.md) without installing an engine. The installed application at `f2197f3` produced that report from a retained ten-minute A/B pair with five-minute sensitivity runs. The record identifies the inputs, measured outcomes and 34 reproduced products.
+## What happens when you edit just one design?
 
-The active bounded v0.8 continuation repairs report delivery and adds explicit B-only design proposals with matched analytical drawings. **Acceptance remains incomplete.** See the [specification](docs/v0.8-spec.md), [acceptance](docs/v0.8-acceptance.md), [delivery](docs/v0.8-delivery.md) and [progress](docs/progress.md). Expanded development protocols remain source-only in `docs/v0.8-report-design-continuation.md`.
+Suppose you compare a baseline **A** with a proposal **B**, then change B's cooling efficiency. A's result is still current. The old savings figure belongs to a different pair of designs.
 
-Prior features and source-bound outcomes remain documented: [v0.7 revisions/issues](docs/v0.7-delivery.md), [v0.6 reference/scope intake](docs/v0.6-delivery.md), [v0.5 thermal forms](docs/v0.5-delivery.md), and [v0.4 annual energy/reporting](docs/v0.4-delivery.md). Their incomplete native rows remain open. The private architectural case is undecoded; synthetic success cannot accept it.
+[My AI-assisted change to Compare](https://github.com/AdrianIp0204/GreenLens/pull/1) makes **Automatic** select only runs that match the current inputs and method. In the [interface test](apps/desktop/tests/energy-comparison.test.mjs#L105-L117), B's coefficient of performance changes from 3 to 4. A stays visible, B shows **No current B snapshot matches** and the savings disappear. You can still select an older run explicitly. Undo the edit in Automatic mode and the original comparison returns.
+
+### Run the example
+
+With **Node.js 24** and **npm**, start in the root of a fresh checkout. The dependency download needs internet access.
+
+```powershell
+cd apps/desktop
+npm ci --ignore-scripts --no-audit --no-fund
+node --test tests/energy-comparison.test.mjs
+```
+
+Expect **5 tests to pass**, including the one beginning `reopening Compare after a B edit`. The tests exercise the real Compare panel with synthetic replies from the calculation service. They need no desktop installation or EnergyPlus and do not measure a building's performance.
+
+## Inspect a recorded study
+
+The [v0.8 evaluator guide](docs/v0.8-usage.md) describes a four-zone example. In the [recorded study](docs/evidence/v0.8/f2197f3-vd2-outcome.md), B adds a 0.60 m overhang to one south-facing window. The simulated peak demand falls by about **0.0044 kW**. At two decimal places that reads **0.00 kW**. The record keeps the full values so you can check the rounding.
+
+The installed application at `f2197f3` used retained annual simulations at ten-minute intervals and five-minute sensitivity runs. The record lists 34 reproduced products. The installer, issued project and PDFs are separate local artefacts. The synthetic study provides no guarantee of savings in a real building.
+
+## Current limits
+
+GreenLens v0.8 adds proposals that change only design B, along with matched analytical drawings and report delivery changes. **Acceptance remains incomplete.** See the [specification](docs/v0.8-spec.md), [acceptance criteria](docs/v0.8-acceptance.md), [delivery notes](docs/v0.8-delivery.md) and [progress](docs/progress.md). The [development protocols](docs/v0.8-report-design-continuation.md) remain source-only.
+
+Earlier results apply to the versions that produced them. See [v0.7 revisions/issues](docs/v0.7-delivery.md), [v0.6 reference/scope intake](docs/v0.6-delivery.md), [v0.5 thermal forms](docs/v0.5-delivery.md), and [v0.4 annual energy/reporting](docs/v0.4-delivery.md). Some native checks remain open. The private architectural case remains undecoded. The synthetic example cannot establish that it works.
 
 The v0.5 real-weather/curve qualification remains stopped. Energy uses a separate thermal model and [method](docs/v0.4-energy-method.md); historical CI does not establish acceptance for new source. Unknown valid models may execute with Unassessed scientific status.
 
@@ -16,7 +40,7 @@ The historical v0.3 climate-daylight methods remain **failed/unqualified**. Thei
 
 The legacy calculation remains **Static daylight illuminance under a prescribed CIE standard overcast sky.** Its historical inputs, labels, identities and replay tolerance are preserved.
 
-Version 0.2 adds a bounded Rhino-inspired modeling workspace: four persistent views, semantic selection, constrained handles, numeric commands, snapping, layers and Rust-validated undo/redo. Document guards, complete-copy Save As and completed-evidence recovery protect local work. See the [workspace guide](docs/workspace-guide.md), [v0.2 acceptance plan](docs/v0.2-implementation-plan.md) and [progress record](docs/progress.md) for current verification status. Windows packages are unsigned; a separate clean-machine test has not been performed.
+Version 0.2 adds a bounded Rhino-inspired modelling workspace: four persistent views, semantic selection, constrained handles, numeric commands, snapping, layers and Rust-validated undo/redo. Document guards, complete-copy Save As and completed-evidence recovery protect local work. See the [workspace guide](docs/workspace-guide.md), [v0.2 acceptance plan](docs/v0.2-implementation-plan.md) and [progress record](docs/progress.md) for current verification status. Windows packages are unsigned; a separate clean-machine test has not been performed.
 
 **v0.2 acceptance remains open:** explicit selection controls and the installed real A/B workflow passed, but the precise native Shift-add/Ctrl-remove observation is still pending. Passing automated tests are not a substitute for that required observation.
 
